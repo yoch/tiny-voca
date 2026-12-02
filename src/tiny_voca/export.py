@@ -224,24 +224,34 @@ class Exportable(nn.Module):
         sub = torch.minimum(torch.arange(steps * total + tail, device=hidden.device), steps * total - 1)
         here = torch.div(sub, steps, rounding_mode="floor")
         following = torch.minimum(torch.div(sub + 1, steps, rounding_mode="floor"), last)
-        envelope = 0.5 * (h[..., :split].index_select(1, here) + h[..., :split].index_select(1, following))
-        envelope = envelope * torch.cat((v.causal_lifter, v.anti_lifter))
         gain = h[..., split:].flatten(1).index_select(1, sub)[..., None]
-        envelope = torch.cat((envelope[..., :1] + gain, envelope[..., 1:]), dim=-1)
         if self.optimized:
-            harmonic_real, harmonic_imaginary = self._packed_response(envelope, "harmonic", c.synth_fft)
+            # Frame-rate cepstrum projection (2x fewer MatMuls than subframe rate, mathematically identical).
+            h_spec = (h[..., :split] * torch.cat((v.causal_lifter, v.anti_lifter))) @ self.harmonic_response
+            h_spec = 0.5 * (h_spec.index_select(1, here) + h_spec.index_select(1, following))
+            amplitude, angle = h_spec.split(c.synth_fft // 2 + 1, dim=-1)
+            magnitude = torch.exp((amplitude + gain).clamp(-14, 6))
+            harmonic_real, harmonic_imaginary = magnitude * torch.cos(angle), magnitude * torch.sin(angle)
         else:
+            envelope = 0.5 * (h[..., :split].index_select(1, here) + h[..., :split].index_select(1, following))
+            envelope = envelope * torch.cat((v.causal_lifter, v.anti_lifter))
+            envelope = torch.cat((envelope[..., :1] + gain, envelope[..., 1:]), dim=-1)
             harmonic_real, harmonic_imaginary = self._response(envelope, self.harmonic_real, self.harmonic_imaginary)
         # Noise branch.
         n = v.noise(hidden)
         steps = v.noise_steps
         sub = torch.minimum(torch.arange(steps * total + tail, device=hidden.device), steps * total - 1)
-        shape = n[..., :c.noise_cep].index_select(1, torch.div(sub, steps, rounding_mode="floor")) * v.noise_lifter
         gain = n[..., c.noise_cep:].flatten(1).index_select(1, sub)[..., None]
-        shape = torch.cat((shape[..., :1] + gain, shape[..., 1:]), dim=-1)
         if self.optimized:
-            noise_real, noise_imaginary = self._packed_response(shape, "noise", c.noise_fft)
+            # Frame-rate cepstrum projection (4x fewer MatMuls than subframe rate, mathematically identical).
+            n_spec = (n[..., :c.noise_cep] * v.noise_lifter) @ self.noise_response
+            n_spec = n_spec.index_select(1, torch.div(sub, steps, rounding_mode="floor"))
+            amplitude, angle = n_spec.split(c.noise_fft // 2 + 1, dim=-1)
+            magnitude = torch.exp((amplitude + gain).clamp(-14, 6))
+            noise_real, noise_imaginary = magnitude * torch.cos(angle), magnitude * torch.sin(angle)
         else:
+            shape = n[..., :c.noise_cep].index_select(1, torch.div(sub, steps, rounding_mode="floor")) * v.noise_lifter
+            shape = torch.cat((shape[..., :1] + gain, shape[..., 1:]), dim=-1)
             noise_real, noise_imaginary = self._response(shape, self.noise_real, self.noise_imaginary)
         pulses = self._pulses(f0)
         if noise is None:
@@ -279,6 +289,8 @@ class Exportable(nn.Module):
         offset = frame - (ends.gather(1, index) - durations.gather(1, index))
         relative = (offset.to(hidden.dtype) + 0.5) / owned
         features = torch.stack((relative, 1 - relative, torch.log1p(owned.to(hidden.dtype)) / 4), dim=-1)
+        if m.bridge is not None:
+            hidden = m.bridge(hidden)
         expanded = hidden.gather(1, index[..., None].expand(-1, -1, hidden.shape[-1]))
         expanded = expanded + m.frame_position(features) + m.frame_voices(voice)[:, None]
         frame_mask = None if self.omit_mask else torch.ones_like(frame, dtype=torch.bool)

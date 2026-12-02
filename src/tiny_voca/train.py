@@ -48,10 +48,10 @@ class TrainingSystem(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.model = TinyVoca(config)
-        self.mel_head = nn.Linear(config.channels, config.n_mels)   # auxiliary, not exported
+        self.mel_head = nn.Linear(config.effective_frame_channels, config.n_mels)   # auxiliary, not exported
         self.spectral = SpectralLoss(config.sample_rate)
 
-    def objective(self, batch, teacher_probability, weights=WEIGHTS, random_phase=True, prosody_grad_scale=1.0):
+    def objective(self, batch, teacher_probability, weights=WEIGHTS, random_phase=True, prosody_grad_scale=1.0, teacher_model=None, distill_weight=0.0):
         """Loss on full utterances. Returns ``(loss, terms, auxiliary)``.
 
         ``teacher_probability`` is the per-utterance chance that the acoustic
@@ -109,6 +109,22 @@ class TrainingSystem(nn.Module):
         if pitch_shape_weight > 0.0:
             loss = loss + pitch_shape_weight * pitch_shape
         terms["pitch_shape"] = pitch_shape
+        if teacher_model is not None and distill_weight > 0.0:
+            with torch.no_grad():
+                t_hid, t_mask = teacher_model.encode(batch["tokens"], batch["stress"], batch["token_lengths"], batch["speakers"])
+                t_frames, t_fmask, _ = teacher_model.expand(t_hid, batch["durations"], t_mask, batch["speakers"])
+                t_phid, t_pros = teacher_model.predict_prosody(t_frames, t_fmask)
+                t_ac = teacher_model.decode(t_phid, condition.to(t_phid.dtype), t_fmask)
+                t_h = teacher_model.vocoder.harmonic(t_ac).float()
+                t_n = teacher_model.vocoder.noise(t_ac).float()
+                t_pros = t_pros.float()
+            s_h = m.vocoder.harmonic(acoustic).float()
+            s_n = m.vocoder.noise(acoustic).float()
+            distill = (masked_mean((s_h - t_h).abs().mean(-1), frame_mask)
+                       + masked_mean((s_n - t_n).abs().mean(-1), frame_mask)
+                       + 0.5 * masked_mean((prediction - t_pros).abs().mean(-1), frame_mask))
+            loss = loss + distill_weight * distill
+            terms["distill"] = distill
         with torch.no_grad():
             voiced = sung
             predicted = m.predict_durations(hidden, token_mask, batch["tokens"])
@@ -211,7 +227,7 @@ def floats(features):
     return [(score.float(), [f.float() for f in maps]) for score, maps in features]
 
 
-def optimize_step(system, critics, optimizer, critic_optimizer, batch, step, recipe, sync=None, gan_cache=None):
+def optimize_step(system, critics, optimizer, critic_optimizer, batch, step, recipe, sync=None, gan_cache=None, teacher_model=None):
     """One update. ``gan_cache`` (a dict kept by the caller and saved with the run) holds the reconstruction/GAN
     gradient-norm ratio when ``recipe["gan_scale_every"]`` > 1: the two extra backward passes that measure it then
     run only every that many steps, and the steps between reuse it (the ramp still advances every step)."""
@@ -230,7 +246,7 @@ def optimize_step(system, critics, optimizer, critic_optimizer, batch, step, rec
     probability = teacher_probability(step, recipe["teacher_hold"], recipe["teacher_ramp"], recipe["teacher_final"])
     prosody_grad_scale = float(recipe.get("prosody_grad_scale", 1.0))
     with autocast():
-        loss, metrics, auxiliary = system.objective(batch, probability, weights, prosody_grad_scale=prosody_grad_scale)
+        loss, metrics, auxiliary = system.objective(batch, probability, weights, prosody_grad_scale=prosody_grad_scale, teacher_model=teacher_model, distill_weight=float(recipe.get('distill_weight', 0.0)))
     if step >= recipe["gan_start"]:
         wave = auxiliary["wave"]
         fake, real, index = crops(wave, batch["wave"], batch["frame_lengths"] * system.model.config.hop, recipe["crop_samples"], recipe["crops"])
@@ -463,6 +479,8 @@ def main():
                         "torchrun --nproc_per_node N. Each rank takes 1/N of the utterances and of --batch-frames / --max-batch "
                         "(same global batch); gradients are averaged; rank 0 validates, logs and saves")
     parser.add_argument("--compact-cache", action="store_true", help="Keep cached waveforms as int16 when exact (half the RAM)")
+    parser.add_argument("--distill-from", type=Path, help="Frozen teacher checkpoint (inference.pt or checkpoint.pt) for cepstrum + prosody distillation")
+    parser.add_argument("--distill-weight", type=float, default=1.0, help="Weight of the distillation loss when --distill-from is set")
     args = parser.parse_args()
     if min(args.steps, args.batch_frames, args.max_batch, args.save_every, args.keep_every, args.log_every, args.crops, args.gan_ramp) < 1:
         parser.error("steps, batch limits and intervals must be positive")
@@ -564,6 +582,18 @@ def main():
         recipe["amp"] = args.amp
     if args.gan_scale_every > 1:
         recipe["gan_scale_every"] = args.gan_scale_every
+    teacher_model = None
+    if args.distill_from:
+        t_state = torch.load(args.distill_from, map_location=args.device, weights_only=True)
+        t_cfg = Config.from_dict(t_state["config"])
+        teacher_model = TinyVoca(t_cfg).to(args.device)
+        if "model" in t_state:
+            teacher_model.load_state_dict(t_state["model"])
+        else:
+            teacher_model.load_state_dict({k.removeprefix("model."): v for k, v in t_state["system"].items() if k.startswith("model.")})
+        teacher_model.eval()
+        teacher_model.requires_grad_(False)
+        recipe["distill_weight"] = float(args.distill_weight)
     gan_cache = {}
     if world > 1:
         recipe["world_size"] = world
@@ -704,7 +734,7 @@ def main():
     window, window_steps, window_start = defaultdict(float), 0, time.monotonic()
     while step < args.steps:
         batch = collate([train[pool[i]] for i in sampler.next()], args.device)
-        metrics = optimize_step(system, critics, optimizer, critic_optimizer, batch, step, recipe, sync, gan_cache)
+        metrics = optimize_step(system, critics, optimizer, critic_optimizer, batch, step, recipe, sync, gan_cache, teacher_model=teacher_model)
         step += 1
         if world > 1 and os.environ.get("TINY_VOCA_CHECK_SYNC"):   # debugging: the weights must stay identical on all ranks
             checksum = torch.stack([torch.cat([p.detach().double().reshape(-1) for p in m.parameters()]).sum()

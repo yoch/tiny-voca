@@ -5,8 +5,8 @@ All weights start random. Tensor conventions: hidden [B,T,C], frame features
 
     phoneme + stress + voice -> transformer encoder -> duration predictor
         -> repeat tokens by duration (supervised durations while training)
-        -> frame transformer A -> pitch / voicing / energy
-        -> frame transformer B -> filter parameters
+        -> frame stack A (prosody) -> pitch / voicing / energy
+        -> frame stack B (acoustic) -> filter parameters
         -> harmonic pulse train (from pitch) and noise, each shaped by its
            time-varying filter in the STFT domain -> 24 kHz waveform
 
@@ -20,7 +20,7 @@ import math
 import torch
 from torch import nn
 from torch.nn import functional as F
-from .config import Config
+from .config import Config, parse_block_spec
 from .text import PHONE_IDS, SYMBOL_TO_ID, VOWELS
 
 
@@ -33,14 +33,33 @@ def length_mask(lengths, size=None):
     return torch.arange(size, device=lengths.device)[None, :] < lengths[:, None]
 
 
+class RMSNorm(nn.Module):
+    """ONNX-opset-17-friendly RMSNorm (no mean subtraction, single weight vector)."""
+
+    def __init__(self, channels, eps=1e-6):
+        super().__init__()
+        self.weight = nn.Parameter(torch.ones(channels))
+        self.eps = eps
+
+    def forward(self, x):
+        return x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + self.eps) * self.weight
+
+
+def make_norm(channels, norm_type="layernorm"):
+    return RMSNorm(channels) if norm_type == "rmsnorm" else nn.LayerNorm(channels)
+
+
 def rotary_table(size, width, device):
     inverse = 1.0 / (10000 ** (torch.arange(0, width, 2, device=device, dtype=torch.float32) / width))
     angle = torch.arange(size, device=device, dtype=torch.float32)[:, None] * inverse[None]
     return angle.cos(), angle.sin()
 
 
-def rotate(x, table):
+def rotate(x, table, layout="interleaved"):
     cos, sin = table[0].to(x.dtype), table[1].to(x.dtype)
+    if layout == "half":
+        a, b = x.chunk(2, dim=-1)
+        return torch.cat((a * cos - b * sin, a * sin + b * cos), dim=-1)
     a, b = x[..., 0::2], x[..., 1::2]
     return torch.stack((a * cos - b * sin, a * sin + b * cos), dim=-1).flatten(-2)
 
@@ -49,31 +68,31 @@ class Attention(nn.Module):
     """Self-attention with rotary (relative) positions: no absolute position
     table, so utterances longer than those seen in training stay in range."""
 
-    def __init__(self, channels, heads, dropout):
+    def __init__(self, channels, heads, dropout, rope_layout="interleaved"):
         super().__init__()
-        self.heads, self.dropout = heads, dropout
+        self.heads, self.dropout, self.rope_layout = heads, dropout, rope_layout
         self.qkv = nn.Linear(channels, 3 * channels)
         self.out = nn.Linear(channels, channels)
 
     def forward(self, x, mask, table):
         b, t, c = x.shape
         q, k, v = self.qkv(x).view(b, t, 3, self.heads, c // self.heads).permute(2, 0, 3, 1, 4)
-        y = F.scaled_dot_product_attention(rotate(q, table), rotate(k, table), v,
+        y = F.scaled_dot_product_attention(rotate(q, table, self.rope_layout), rotate(k, table, self.rope_layout), v,
                                            attn_mask=None if mask is None else mask[:, None, None, :],
                                            dropout_p=self.dropout if self.training else 0.0)
         return self.out(y.transpose(1, 2).reshape(b, t, c))
 
 
 class Block(nn.Module):
-    def __init__(self, c):
+    def __init__(self, channels, heads, feedforward, kernel, dropout, norm_type="layernorm", rope_layout="interleaved"):
         super().__init__()
-        self.norm1 = nn.LayerNorm(c.channels)
-        self.attention = Attention(c.channels, c.heads, c.dropout)
-        self.norm2 = nn.LayerNorm(c.channels)
-        self.depthwise = nn.Conv1d(c.channels, c.channels, c.kernel, padding=c.kernel // 2, groups=c.channels)
-        self.expand = nn.Linear(c.channels, c.feedforward)
-        self.project = nn.Linear(c.feedforward, c.channels)
-        self.dropout = nn.Dropout(c.dropout)
+        self.norm1 = make_norm(channels, norm_type)
+        self.attention = Attention(channels, heads, dropout, rope_layout)
+        self.norm2 = make_norm(channels, norm_type)
+        self.depthwise = nn.Conv1d(channels, channels, kernel, padding=kernel // 2, groups=channels)
+        self.expand = nn.Linear(channels, feedforward)
+        self.project = nn.Linear(feedforward, channels)
+        self.dropout = nn.Dropout(dropout)
 
     def forward(self, x, mask, table):
         if mask is None:
@@ -88,15 +107,48 @@ class Block(nn.Module):
         return (x + self.dropout(y)) * keep
 
 
-class Stack(nn.Module):
-    def __init__(self, c, layers):
-        super().__init__()
-        self.blocks = nn.ModuleList(Block(c) for _ in range(layers))
-        self.norm = nn.LayerNorm(c.channels)
-        self.width = c.channels // c.heads
+class ConvNeXtBlock(nn.Module):
+    """Dilated depthwise Conv1d + norm + pointwise FFN block (O(T), no attention)."""
 
-    def forward(self, x, mask=None):
-        table = rotary_table(x.shape[1], self.width, x.device)
+    def __init__(self, channels, feedforward, kernel, dilation, dropout, norm_type="layernorm"):
+        super().__init__()
+        pad = (kernel - 1) * dilation // 2
+        self.depthwise = nn.Conv1d(channels, channels, kernel, padding=pad, dilation=dilation, groups=channels)
+        self.norm = make_norm(channels, norm_type)
+        self.expand = nn.Linear(channels, feedforward)
+        self.project = nn.Linear(feedforward, channels)
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, x, mask, table=None):
+        if mask is None:
+            y = self.depthwise(x.transpose(1, 2)).transpose(1, 2)
+            return x + self.dropout(self.project(self.dropout(F.gelu(self.expand(self.norm(y))))))
+        keep = mask[..., None]
+        # Mask before the depthwise convolution so padded frames cannot leak back in.
+        y = self.depthwise((x * keep).transpose(1, 2)).transpose(1, 2)
+        y = self.project(self.dropout(F.gelu(self.expand(self.norm(y)))))
+        return (x + self.dropout(y)) * keep
+
+
+class Stack(nn.Module):
+    def __init__(self, channels, heads, feedforward, kernel, dropout, block_specs, norm_type="layernorm",
+                 rope_layout="interleaved"):
+        super().__init__()
+        blocks = []
+        self.has_attention = False
+        for spec in block_specs:
+            kind, dilation = parse_block_spec(spec)
+            if kind == "attn":
+                self.has_attention = True
+                blocks.append(Block(channels, heads, feedforward, kernel, dropout, norm_type, rope_layout))
+            else:
+                blocks.append(ConvNeXtBlock(channels, feedforward, kernel, dilation, dropout, norm_type))
+        self.blocks = nn.ModuleList(blocks)
+        self.norm = make_norm(channels, norm_type)
+        self.width = channels // heads
+
+    def forward(self, x, mask):
+        table = rotary_table(x.shape[1], self.width, x.device) if self.has_attention else None
         for block in self.blocks:
             x = block(x, mask, table)
         out = self.norm(x)
@@ -107,22 +159,34 @@ class Predictor(nn.Module):
     def __init__(self, c, outputs):
         super().__init__()
         p = c.predictor_channels
-        self.conv1 = nn.Conv1d(c.channels, p, 3, padding=1)
-        self.conv2 = nn.Conv1d(p, p, 3, padding=1)
-        self.norm1, self.norm2 = nn.LayerNorm(p), nn.LayerNorm(p)
+        self.separable = c.duration_separable
+        if self.separable:
+            self.dw1 = nn.Conv1d(c.channels, c.channels, 5, padding=2, groups=c.channels)
+            self.conv1 = nn.Conv1d(c.channels, p, 1)
+            self.dw2 = nn.Conv1d(p, p, 5, padding=2, groups=p)
+            self.conv2 = nn.Conv1d(p, p, 1)
+        else:
+            self.conv1 = nn.Conv1d(c.channels, p, 3, padding=1)
+            self.conv2 = nn.Conv1d(p, p, 3, padding=1)
+        self.norm1 = make_norm(p, c.norm_type)
+        self.norm2 = make_norm(p, c.norm_type)
         self.drop = nn.Dropout(c.dropout)
         self.out = nn.Linear(p, outputs)
 
-    def forward(self, x, mask=None):
+    def forward(self, x, mask):
         if mask is None:
-            x = self.conv1(x.transpose(1, 2)).transpose(1, 2)
-            x = self.drop(self.norm1(F.gelu(x)))
-            x = self.conv2(x.transpose(1, 2)).transpose(1, 2)
-            return self.out(self.drop(self.norm2(F.gelu(x))))
-        x = self.conv1((x * mask[..., None]).transpose(1, 2)).transpose(1, 2)
-        x = self.drop(self.norm1(F.gelu(x))) * mask[..., None]
-        x = self.conv2(x.transpose(1, 2)).transpose(1, 2)
-        x = self.drop(self.norm2(F.gelu(x)))
+            t = x.transpose(1, 2)
+            t = self.conv1(self.dw1(t) if self.separable else t).transpose(1, 2)
+            x = self.drop(self.norm1(F.gelu(t)))
+            t = x.transpose(1, 2)
+            t = self.conv2(self.dw2(t) if self.separable else t).transpose(1, 2)
+            return self.out(self.drop(self.norm2(F.gelu(t))))
+        t = (x * mask[..., None]).transpose(1, 2)
+        t = self.conv1(self.dw1(t) if self.separable else t).transpose(1, 2)
+        x = self.drop(self.norm1(F.gelu(t))) * mask[..., None]
+        t = x.transpose(1, 2)
+        t = self.conv2(self.dw2(t) if self.separable else t).transpose(1, 2)
+        x = self.drop(self.norm2(F.gelu(t)))
         return self.out(x) * mask[..., None]
 
 
@@ -168,14 +232,19 @@ def filtered(source, response, fft, hop, window, n_fft=None):
     return torch.istft(spectrum * response.transpose(1, 2), n_fft, hop, win_length=fft, window=window, center=True, length=source.shape[-1])
 
 
-def cepstrum_response(causal, anticausal, fft):
-    """Complex frequency response exp(FFT(cepstrum)). Causal coefficients give a
-    minimum-phase filter; anticausal ones add a maximum-phase part (glottal pulse)."""
+def cepstrum_spectrum(causal, anticausal, fft):
+    """Complex log-frequency response FFT(cepstrum) before exp()."""
     buffer = causal.new_zeros(*causal.shape[:-1], fft)
     buffer[..., :causal.shape[-1]] = causal
     if anticausal is not None:
         buffer[..., fft - anticausal.shape[-1]:] = anticausal.flip(-1)
-    spectrum = torch.fft.rfft(buffer, dim=-1)
+    return torch.fft.rfft(buffer, dim=-1)
+
+
+def cepstrum_response(causal, anticausal, fft):
+    """Complex frequency response exp(FFT(cepstrum)). Causal coefficients give a
+    minimum-phase filter; anticausal ones add a maximum-phase part (glottal pulse)."""
+    spectrum = cepstrum_spectrum(causal, anticausal, fft)
     return torch.polar(torch.exp(spectrum.real.clamp(-14, 6)), spectrum.imag)
 
 
@@ -214,9 +283,10 @@ class SourceFilter(nn.Module):
     def __init__(self, c):
         super().__init__()
         self.config = c
+        fc = c.effective_frame_channels
         self.harmonic_steps, self.noise_steps = c.hop // c.synth_hop, c.hop // c.noise_hop
-        self.harmonic = nn.Linear(c.channels, c.cep_causal + c.cep_anti + self.harmonic_steps)
-        self.noise = nn.Linear(c.channels, c.noise_cep + self.noise_steps)
+        self.harmonic = nn.Linear(fc, c.cep_causal + c.cep_anti + self.harmonic_steps)
+        self.noise = nn.Linear(fc, c.noise_cep + self.noise_steps)
         for head, level in ((self.harmonic, -1.5), (self.noise, -2.5)):   # start quiet and spectrally flat
             nn.init.zeros_(head.weight)
             nn.init.zeros_(head.bias)
@@ -236,7 +306,7 @@ class SourceFilter(nn.Module):
             self.register_buffer("aperiodicity", aperiodicity_table(c), persistent=False)
         if c.aperiodicity_bands:
             bands = len(c.aperiodicity_bands)
-            self.aperiodic = nn.Linear(c.channels, bands + int(c.glottal_noise))
+            self.aperiodic = nn.Linear(fc, bands + int(c.glottal_noise))
             nn.init.zeros_(self.aperiodic.weight)
             nn.init.zeros_(self.aperiodic.bias)
             self.register_buffer("band_weights", band_weights(c), persistent=False)
@@ -258,6 +328,16 @@ class SourceFilter(nn.Module):
         return filtered(F.pad(source, (0, fft // 2)), response, fft, hop, window,
                         fft * self.config.filter_pad)[:, :source.shape[-1]]
 
+    def _shape_mixed(self, pulses, aperiodic, pulse_gain, noise_gain, response, fft, hop, window):
+        """Linearity of iSTFT: fuse pulse and aperiodic branches in STFT domain before one iSTFT."""
+        n_fft = fft * self.config.filter_pad
+        p_pad = F.pad(pulses, (0, fft // 2))
+        a_pad = F.pad(aperiodic, (0, fft // 2))
+        sp = torch.stft(p_pad, n_fft, hop, win_length=fft, window=window, center=True, pad_mode="constant", return_complex=True)
+        sa = torch.stft(a_pad, n_fft, hop, win_length=fft, window=window, center=True, pad_mode="constant", return_complex=True)
+        mixed = (sp * pulse_gain.transpose(1, 2) + sa * noise_gain.transpose(1, 2)) * response.transpose(1, 2)
+        return torch.istft(mixed, n_fft, hop, win_length=fft, window=window, center=True, length=p_pad.shape[-1])[:, :pulses.shape[-1]]
+
     def forward(self, hidden, f0, lengths, noise=None, phase=None, speakers=None):
         c = self.config
         frames = hidden.shape[1]
@@ -266,21 +346,24 @@ class SourceFilter(nn.Module):
             hidden = hidden.float()
             audible = length_mask(lengths * c.hop, samples)
             last = (lengths - 1).clamp_min(0)[:, None]
-            # Harmonic branch: envelope interpolated between frames, one gain per sub-frame.
+            # Harmonic branch: compute cepstrum rfft at frame rate T (2x fewer FFTs), then interpolate log-spectra.
             h = self.harmonic(hidden)
             split = c.cep_causal + c.cep_anti
             sub = self._subframes(frames, lengths, self.harmonic_steps)
             here, following = sub // self.harmonic_steps, torch.minimum((sub + 1) // self.harmonic_steps, last)
-            causal = 0.5 * (self._take(h[..., :c.cep_causal], here) + self._take(h[..., :c.cep_causal], following)) * self.causal_lifter
-            anti = 0.5 * (self._take(h[..., c.cep_causal:split], here) + self._take(h[..., c.cep_causal:split], following)) * self.anti_lifter
-            causal = torch.cat((causal[..., :1] + h[..., split:].flatten(1).gather(1, sub)[..., None], causal[..., 1:]), dim=-1)
-            harmonic_response = cepstrum_response(causal, anti, c.synth_fft * c.filter_pad)
-            # Noise branch: one envelope per frame, four gains per frame for sharp consonants.
+            h_spec = cepstrum_spectrum(h[..., :c.cep_causal] * self.causal_lifter,
+                                       h[..., c.cep_causal:split] * self.anti_lifter,
+                                       c.synth_fft * c.filter_pad)
+            h_spec_sub = 0.5 * (self._take(h_spec, here) + self._take(h_spec, following))
+            h_gain = h[..., split:].flatten(1).gather(1, sub)[..., None]
+            harmonic_response = torch.polar(torch.exp((h_spec_sub.real + h_gain).clamp(-14, 6)), h_spec_sub.imag)
+            # Noise branch: compute cepstrum rfft at frame rate T (4x fewer FFTs), then add per-subframe gain.
             n = self.noise(hidden)
             sub = self._subframes(frames, lengths, self.noise_steps)
-            shape = self._take(n[..., :c.noise_cep], sub // self.noise_steps) * self.noise_lifter
-            shape = torch.cat((shape[..., :1] + n[..., c.noise_cep:].flatten(1).gather(1, sub)[..., None], shape[..., 1:]), dim=-1)
-            noise_response = cepstrum_response(shape, None, c.noise_fft * c.filter_pad)
+            n_spec = cepstrum_spectrum(n[..., :c.noise_cep] * self.noise_lifter, None, c.noise_fft * c.filter_pad)
+            n_spec_sub = self._take(n_spec, sub // self.noise_steps)
+            n_gain = n[..., c.noise_cep:].flatten(1).gather(1, sub)[..., None]
+            noise_response = torch.polar(torch.exp((n_spec_sub.real + n_gain).clamp(-14, 6)), n_spec_sub.imag)
             # Hold the last real pitch value through padding: the pitch glide inside an
             # utterance's final frame must not depend on what the batch was padded with.
             f0 = f0.float().gather(1, torch.minimum(torch.arange(frames, device=f0.device)[None], last))
@@ -310,9 +393,9 @@ class SourceFilter(nn.Module):
                         held = a[..., bands].gather(1, torch.minimum(torch.arange(frames, device=a.device)[None], last))
                         depth = 0.9 * torch.tanh(F.interpolate(held[:, None], size=samples, mode="linear", align_corners=False)[:, 0])
                         aperiodic = aperiodic * (1 + depth * torch.cos(theta)).sqrt()
-                # Mixed excitation: pulses and a second noise stream share the harmonic envelope.
-                harmonic = (self._shape(pulses, harmonic_response * pulse_gain, c.synth_fft, c.synth_hop, self.synth_window)
-                            + self._shape(aperiodic, harmonic_response * noise_gain, c.synth_fft, c.synth_hop, self.synth_window))
+                # Mixed excitation fused before a single iSTFT.
+                harmonic = self._shape_mixed(pulses, aperiodic, pulse_gain, noise_gain, harmonic_response,
+                                             c.synth_fft, c.synth_hop, self.synth_window)
             else:
                 harmonic = self._shape(pulses, harmonic_response, c.synth_fft, c.synth_hop, self.synth_window)
             wave = harmonic + self._shape(noise, noise_response, c.noise_fft, c.noise_hop, self.noise_window)
@@ -323,21 +406,28 @@ class TinyVoca(nn.Module):
     def __init__(self, config=Config()):
         super().__init__()
         self.config = c = config
+        fc = c.effective_frame_channels
+        ff_fr = c.effective_frame_feedforward
+        fh = c.effective_frame_heads
         self.tokens = nn.Embedding(c.vocab_size, c.channels, padding_idx=0)
         self.stress = nn.Embedding(3, c.channels)
         self.voices = nn.Embedding(len(c.speakers), c.channels)
-        self.encoder = Stack(c, c.encoder_layers)
+        self.encoder = Stack(c.channels, c.heads, c.feedforward, c.kernel, c.dropout,
+                             ("attn",) * c.encoder_layers, c.norm_type, c.rope_layout)
         # Outputs per token: log(1 + frames) and, for pause-capable tokens, a
         # "has frames at all" logit. A pause is absent more often than present, so
         # one regression would average both cases into a pause that is too short.
         self.duration = Predictor(c, 2)
-        self.frame_voices = nn.Embedding(len(c.speakers), c.channels)
-        self.frame_position = nn.Linear(3, c.channels)
-        self.prosody_stack = Stack(c, c.prosody_layers)
+        self.bridge = nn.Linear(c.channels, fc) if fc != c.channels else None
+        self.frame_voices = nn.Embedding(len(c.speakers), fc)
+        self.frame_position = nn.Linear(3, fc)
+        self.prosody_stack = Stack(fc, fh, ff_fr, c.kernel, c.dropout,
+                                   c.effective_prosody_blocks, c.norm_type, c.rope_layout)
         # Outputs: continuous log(F0/reference), voiced logit, normalized log RMS energy.
-        self.prosody_head = nn.Linear(c.channels, 3)
-        self.prosody_projection = nn.Linear(3, c.channels)
-        self.acoustic_stack = Stack(c, c.acoustic_layers)
+        self.prosody_head = nn.Linear(fc, 3)
+        self.prosody_projection = nn.Linear(3, fc)
+        self.acoustic_stack = Stack(fc, fh, ff_fr, c.kernel, c.dropout,
+                                    c.effective_acoustic_blocks, c.norm_type, c.rope_layout)
         self.vocoder = SourceFilter(c)
         phones = torch.zeros(c.vocab_size, dtype=torch.bool)
         phones[sorted(PHONE_IDS)] = True
@@ -365,6 +455,8 @@ class TinyVoca(nn.Module):
             raise ValueError("utterance has no frames")
         if bool((lengths > self.config.max_frames).any()):
             raise UtteranceTooLong("utterance exceeds max_frames; split the input")
+        if self.bridge is not None:
+            hidden = self.bridge(hidden) * token_mask[..., None]
         size = int(lengths.max())
         ends = durations.cumsum(1)
         frame = torch.arange(size, device=hidden.device)[None].expand(hidden.shape[0], size).contiguous()
@@ -395,13 +487,19 @@ class TinyVoca(nn.Module):
         c = self.config
         return (c.pitch_reference_hz * torch.exp(log_f0.float())).clamp(c.f0_min, c.f0_max)
 
-    def predict_durations(self, hidden, mask, tokens, speed=1.0):
+    def predict_durations(self, hidden, mask, tokens, speed=1.0, sp_pause_threshold=0.5):
         output = self.duration(hidden, mask).float()
         frames = torch.round(torch.expm1(output[..., 0].clamp(0, math.log1p(400))) / speed).long().clamp_min(1)
         # Every phoneme is audible for at least one frame. A pause-capable token
         # (edge, punctuation, word boundary) lasts its predicted length when the
         # presence logit says there is a pause, and vanishes otherwise.
-        present = self.phone_tokens[tokens] | (output[..., 1] > 0)
+        # sp (word boundary) can use a higher threshold to suppress unwanted brief hesitations.
+        if sp_pause_threshold != 0.5:
+            sp_logit = math.log(sp_pause_threshold / (1.0 - sp_pause_threshold))
+            threshold = torch.where(tokens == SYMBOL_TO_ID["sp"], sp_logit, 0.0)
+        else:
+            threshold = 0.0
+        present = self.phone_tokens[tokens] | (output[..., 1] > threshold)
         return torch.where(present, frames, torch.zeros_like(frames)) * mask
 
     @staticmethod
@@ -429,12 +527,12 @@ class TinyVoca(nn.Module):
 
     @torch.inference_mode()
     def synthesize(self, tokens, stress, lengths, speakers, speed=1.0, pitch_shift=0.0, seed=0, pitch_range=1.0, pitch_jitter=0.0,
-                   voiced_vowels=True):
+                   voiced_vowels=True, sp_pause_threshold=0.5):
         """Free-running synthesis: predicted durations, pitch, voicing and energy."""
         if not math.isfinite(speed) or not 0.25 <= speed <= 4 or not math.isfinite(pitch_shift) or not 0 <= pitch_range <= 3:
             raise ValueError("speed must be between 0.25 and 4, pitch_shift finite and pitch_range between 0 and 3")
         hidden, mask = self.encode(tokens, stress, lengths, speakers)
-        durations = self.predict_durations(hidden, mask, tokens, speed)
+        durations = self.predict_durations(hidden, mask, tokens, speed, sp_pause_threshold=sp_pause_threshold)
         frames, frame_mask, frame_lengths = self.expand(hidden, durations, mask, speakers)
         prosody_hidden, prosody = self.predict_prosody(frames, frame_mask)
         if voiced_vowels:

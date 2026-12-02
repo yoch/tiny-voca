@@ -14,6 +14,22 @@ def _digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
+def parse_block_spec(spec):
+    """Parse a stack block spec: 'attn', 'convnext', or 'convnext:<dilation>'."""
+    if spec == "attn":
+        return "attn", 1
+    if spec == "convnext":
+        return "convnext", 1
+    if isinstance(spec, str) and spec.startswith("convnext:"):
+        try:
+            dilation = int(spec.split(":", 1)[1])
+        except ValueError as exc:
+            raise ValueError(f"invalid block spec: {spec!r}") from exc
+        if dilation >= 1:
+            return "convnext", dilation
+    raise ValueError(f"invalid block spec: {spec!r} (expected 'attn', 'convnext', or 'convnext:<dilation>')")
+
+
 @dataclass(frozen=True)
 class Config:
     # Acoustic features (unchanged since feature schema 2; existing files are reused).
@@ -36,6 +52,15 @@ class Config:
     acoustic_layers: int = 5
     dropout: float = 0.1
     predictor_channels: int = 128
+    # Optional asymmetric / ConvNeXt architecture overrides (0 / () / legacy defaults preserve old fingerprints).
+    frame_channels: int = 0          # 0 -> same as channels
+    frame_feedforward: int = 0       # 0 -> same as feedforward
+    frame_heads: int = 0             # 0 -> same as heads
+    prosody_blocks: tuple[str, ...] = ()   # () -> ("attn",) * prosody_layers
+    acoustic_blocks: tuple[str, ...] = ()  # () -> ("attn",) * acoustic_layers
+    duration_separable: bool = False       # True -> depthwise-separable k=5 Conv1d in Predictor
+    norm_type: str = "layernorm"           # "layernorm" | "rmsnorm"
+    rope_layout: str = "interleaved"       # "interleaved" | "half"
     # Source-filter waveform head: harmonic branch and noise branch STFT sizes,
     # causal/anticausal complex-cepstrum orders.
     synth_fft: int = 512
@@ -71,12 +96,43 @@ class Config:
     energy_scale: float = 2.0
     pitch_reference_hz: float = 200.0
 
+    @property
+    def effective_frame_channels(self):
+        return self.frame_channels or self.channels
+
+    @property
+    def effective_frame_feedforward(self):
+        return self.frame_feedforward or self.feedforward
+
+    @property
+    def effective_frame_heads(self):
+        return self.frame_heads or self.heads
+
+    @property
+    def effective_prosody_blocks(self):
+        return self.prosody_blocks or ("attn",) * self.prosody_layers
+
+    @property
+    def effective_acoustic_blocks(self):
+        return self.acoustic_blocks or ("attn",) * self.acoustic_layers
+
     def __post_init__(self):
         from .text import SYMBOLS
         if self.vocab_size != len(SYMBOLS):
             raise ValueError(f"vocab_size must equal the phoneme inventory size {len(SYMBOLS)}")
         if self.channels % self.heads or (self.channels // self.heads) % 2:
             raise ValueError("channels must be divisible by heads with an even head width")
+        if self.frame_channels < 0 or self.frame_feedforward < 0 or self.frame_heads < 0:
+            raise ValueError("frame_channels, frame_feedforward and frame_heads must be non-negative")
+        fc, fh = self.effective_frame_channels, self.effective_frame_heads
+        if fc % fh or (fc // fh) % 2:
+            raise ValueError("frame_channels must be divisible by frame_heads with an even head width")
+        if self.norm_type not in ("layernorm", "rmsnorm"):
+            raise ValueError("norm_type must be 'layernorm' or 'rmsnorm'")
+        if self.rope_layout not in ("interleaved", "half"):
+            raise ValueError("rope_layout must be 'interleaved' or 'half'")
+        for spec in (*self.prosody_blocks, *self.acoustic_blocks):
+            parse_block_spec(spec)
         if not self.speakers or len(set(self.speakers)) != len(self.speakers):
             raise ValueError("speaker names must be unique and nonempty")
         for fft, hop in ((self.synth_fft, self.synth_hop), (self.noise_fft, self.noise_hop)):
@@ -101,8 +157,16 @@ class Config:
 
     def to_dict(self):
         value = asdict(self)
-        if value["filter_pad"] == 1:    # legacy default: keep the dicts and fingerprints of older checkpoints
-            del value["filter_pad"]
+        # Omit legacy defaults so existing checkpoints keep identical dicts and fingerprints.
+        for key, default in (("filter_pad", 1), ("frame_channels", 0), ("frame_feedforward", 0), ("frame_heads", 0),
+                             ("duration_separable", False), ("norm_type", "layernorm"), ("rope_layout", "interleaved")):
+            if value[key] == default:
+                del value[key]
+        for key in ("prosody_blocks", "acoustic_blocks"):
+            if not value[key]:
+                del value[key]
+            else:
+                value[key] = list(value[key])
         if not value["aperiodicity"]:
             del value["aperiodicity"]
         else:
@@ -118,6 +182,9 @@ class Config:
     @classmethod
     def from_dict(cls, value):
         value = {**value, "speakers": tuple(value["speakers"])}
+        for key in ("prosody_blocks", "acoustic_blocks"):
+            if key in value:
+                value[key] = tuple(str(x) for x in value[key])
         if "aperiodicity" in value:
             value["aperiodicity"] = tuple(tuple(float(x) for x in pair) for pair in value["aperiodicity"])
         if "aperiodicity_bands" in value:

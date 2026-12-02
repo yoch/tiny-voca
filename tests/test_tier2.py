@@ -1,0 +1,158 @@
+import dataclasses
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+import onnxruntime as ort
+import torch
+
+from tiny_voca.config import Config
+from tiny_voca.export import export
+from tiny_voca.model import TinyVoca
+from tiny_voca.train import TrainingSystem
+
+
+def tier2_config(speakers=("F1", "GF2", "M1", "NM", "SW"), **extra):
+    return dataclasses.replace(
+        Config(),
+        speakers=speakers,
+        channels=192,
+        heads=4,
+        feedforward=512,
+        encoder_layers=4,
+        frame_channels=144,
+        frame_feedforward=432,
+        frame_heads=4,
+        prosody_blocks=("attn", "convnext"),
+        acoustic_blocks=("convnext:1", "convnext:2", "convnext:4", "convnext:2", "convnext:1"),
+        duration_separable=True,
+        norm_type="rmsnorm",
+        rope_layout="half",
+        **extra,
+    )
+
+
+class Tier2Tests(unittest.TestCase):
+    def test_legacy_config_dict_and_fingerprint_unchanged(self):
+        c = Config()
+        d = c.to_dict()
+        for key in ("frame_channels", "frame_feedforward", "frame_heads", "prosody_blocks",
+                    "acoustic_blocks", "duration_separable", "norm_type", "rope_layout"):
+            self.assertNotIn(key, d)
+        self.assertEqual(Config.from_dict(d), c)
+
+    def test_tier2_config_roundtrip_and_param_budget(self):
+        c = tier2_config()
+        back = Config.from_dict(c.to_dict())
+        self.assertEqual(back, c)
+        self.assertEqual(back.fingerprint, c.fingerprint)
+        m = TinyVoca(c)
+        n = sum(p.numel() for p in m.parameters())
+        # ~2.47M params for 5 voices (vs ~4.54M baseline)
+        self.assertGreater(n, 2_300_000)
+        self.assertLess(n, 2_600_000)
+
+    def test_tier2_batched_equals_alone(self):
+        torch.manual_seed(0)
+        c = tier2_config()
+        m = TinyVoca(c).eval()
+        tokens = torch.tensor([[1, 5, 8, 12, 2, 0, 0], [1, 7, 9, 11, 14, 15, 2]])
+        stress = torch.zeros_like(tokens)
+        lengths = torch.tensor([5, 7])
+        speakers = torch.tensor([0, 2])
+        with torch.no_grad():
+            h_both, mask_both = m.encode(tokens, stress, lengths, speakers)
+            h_alone, mask_alone = m.encode(tokens[:1, :5], stress[:1, :5], lengths[:1], speakers[:1])
+            self.assertTrue(torch.allclose(h_both[0, :5], h_alone[0], atol=1e-5))
+            durs = torch.tensor([[2, 4, 3, 5, 2, 0, 0], [2, 3, 4, 3, 4, 5, 2]])
+            f_both, fm_both, _ = m.expand(h_both, durs, mask_both, speakers)
+            f_alone, fm_alone, _ = m.expand(h_alone, durs[:1, :5], mask_alone, speakers[:1])
+            self.assertTrue(torch.allclose(f_both[0, :16], f_alone[0], atol=1e-5))
+            ph_both, p_both = m.predict_prosody(f_both, fm_both)
+            ph_alone, p_alone = m.predict_prosody(f_alone, fm_alone)
+            self.assertTrue(torch.allclose(p_both[0, :16], p_alone[0], atol=1e-5))
+            ac_both = m.decode(ph_both, m.hard_prosody(p_both), fm_both)
+            ac_alone = m.decode(ph_alone, m.hard_prosody(p_alone), fm_alone)
+            self.assertTrue(torch.allclose(ac_both[0, :16], ac_alone[0], atol=1e-5))
+
+    def test_tier2_training_and_distillation_step(self):
+        torch.manual_seed(1)
+        speakers = ("F1", "M1")
+        teacher_cfg = dataclasses.replace(Config(), speakers=speakers)
+        student_cfg = tier2_config(
+            speakers=speakers,
+            aperiodicity=((0.0, 0.0), (1000.0, 0.5)),
+            aperiodicity_bands=(250.0, 750.0, 1500.0, 3000.0, 6000.0, 10000.0),
+            glottal_noise=True,
+        )
+        teacher = TinyVoca(teacher_cfg).eval()
+        system = TrainingSystem(student_cfg)
+        B, N, T = 2, 8, 32
+        tokens = torch.randint(5, student_cfg.vocab_size, (B, N))
+        durations = torch.full((B, N), 4, dtype=torch.long)
+        batch = {
+            "tokens": tokens,
+            "stress": torch.zeros_like(tokens),
+            "token_lengths": torch.full((B,), N, dtype=torch.long),
+            "speakers": torch.tensor([0, 1]),
+            "durations": durations,
+            "frame_lengths": torch.full((B,), T, dtype=torch.long),
+            "prosody": torch.randn(B, T, 3),
+            "pitch_trusted": torch.ones(B, T),
+            "mel": torch.randn(B, T, student_cfg.n_mels),
+            "wave": torch.randn(B, T * student_cfg.hop),
+        }
+        batch["prosody"][..., 1] = 1.0
+        loss, terms, _ = system.objective(batch, teacher_probability=0.5, teacher_model=teacher, distill_weight=1.0)
+        self.assertIn("distill", terms)
+        loss.backward()
+        self.assertGreater(system.model.bridge.weight.grad.abs().sum().item(), 0.0)
+        self.assertGreater(system.model.vocoder.aperiodic.weight.grad.abs().sum().item(), 0.0)
+
+    def test_tier2_onnx_export_matches_pytorch(self):
+        torch.manual_seed(2)
+        c = tier2_config()
+        m = TinyVoca(c).eval()
+        for p in m.vocoder.parameters():
+            if p.ndim >= 2:
+                torch.nn.init.normal_(p, std=0.02)
+        tokens = torch.randint(5, c.vocab_size, (1, 20))
+        stress = torch.zeros_like(tokens)
+        lengths = torch.tensor([20])
+        speakers = torch.tensor([1])
+        with tempfile.TemporaryDirectory() as tmp:
+            onnx_path = Path(tmp) / "tier2_opt.onnx"
+            export(m, onnx_path, external_noise=True, optimized=True)
+            sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+            noise = torch.randn(1, c.hop * c.max_frames)
+            # Match exact noise passed to PyTorch synthesize
+            with torch.inference_mode():
+                hidden, mask = m.encode(tokens, stress, lengths, speakers)
+                durs = m.predict_durations(hidden, mask, tokens, 1.0)
+                frames, fmask, flen = m.expand(hidden, durs, mask, speakers)
+                phid, pros = m.predict_prosody(frames, fmask)
+                ends = durs.cumsum(1)
+                frame = torch.arange(frames.shape[1])[None]
+                owner = torch.searchsorted(ends, frame, right=True).clamp(max=tokens.shape[1] - 1)
+                vowel = m.vowel_tokens[tokens].gather(1, owner) & fmask
+                pros = torch.cat((pros[..., :1], torch.where(vowel, pros[..., 1].clamp_min(2.0), pros[..., 1])[..., None], pros[..., 2:]), dim=-1)
+                ac = m.decode(phid, m.hard_prosody(pros), fmask)
+                T = int(flen[0])
+                wave_pt = m.vocoder(ac, m.frequency(pros[..., 0]), flen, noise=noise[:, :T * c.hop], speakers=speakers)
+            wave_ort, durs_ort = sess.run(None, {
+                "tokens": tokens.numpy(),
+                "stress": stress.numpy(),
+                "voice": speakers.numpy(),
+                "speed": np.array([1.0], dtype=np.float32),
+                "pitch_shift": np.array([0.0], dtype=np.float32),
+                "pitch_range": np.array([1.0], dtype=np.float32),
+                "noise": noise.numpy(),
+            })
+            self.assertTrue(np.array_equal(durs.numpy(), durs_ort))
+            max_diff = float(np.abs(wave_pt.numpy() - wave_ort).max())
+            self.assertLess(max_diff, 1e-3, f"ONNX vs PyTorch diff too large: {max_diff}")
+
+
+if __name__ == "__main__":
+    unittest.main()
