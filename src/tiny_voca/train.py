@@ -111,8 +111,11 @@ class TrainingSystem(nn.Module):
         terms["pitch_shape"] = pitch_shape
         if teacher_model is not None and distill_weight > 0.0:
             with torch.no_grad():
-                t_hid, t_mask = teacher_model.encode(batch["tokens"], batch["stress"], batch["token_lengths"], batch["speakers"])
-                t_frames, t_fmask, _ = teacher_model.expand(t_hid, batch["durations"], t_mask, batch["speakers"])
+                # Speaker indices follow the student's config; the teacher may list the voices in another order.
+                order = [teacher_model.config.speakers.index(v) for v in self.model.config.speakers]
+                t_speakers = torch.tensor(order, device=batch["speakers"].device)[batch["speakers"]]
+                t_hid, t_mask = teacher_model.encode(batch["tokens"], batch["stress"], batch["token_lengths"], t_speakers)
+                t_frames, t_fmask, _ = teacher_model.expand(t_hid, batch["durations"], t_mask, t_speakers)
                 t_phid, t_pros = teacher_model.predict_prosody(t_frames, t_fmask)
                 t_ac = teacher_model.decode(t_phid, condition.to(t_phid.dtype), t_fmask)
                 t_h = teacher_model.vocoder.harmonic(t_ac).float()
@@ -593,7 +596,13 @@ def main():
             teacher_model.load_state_dict({k.removeprefix("model."): v for k, v in t_state["system"].items() if k.startswith("model.")})
         teacher_model.eval()
         teacher_model.requires_grad_(False)
+        missing = [s for s in c.speakers if s not in t_cfg.speakers]
+        mismatch = [k for k in ("vocab_size", "hop", "cep_causal", "cep_anti", "noise_cep", "synth_hop", "noise_hop")
+                    if getattr(t_cfg, k) != getattr(c, k)]
+        if missing or mismatch:
+            raise ValueError(f"--distill-from teacher incompatible: voices missing {missing}, config differs on {mismatch}")
         recipe["distill_weight"] = float(args.distill_weight)
+        recipe["distill_teacher"] = t_cfg.fingerprint   # a resume must use the same teacher configuration
     gan_cache = {}
     if world > 1:
         recipe["world_size"] = world

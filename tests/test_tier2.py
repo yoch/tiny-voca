@@ -110,6 +110,35 @@ class Tier2Tests(unittest.TestCase):
         self.assertGreater(system.model.bridge.weight.grad.abs().sum().item(), 0.0)
         self.assertGreater(system.model.vocoder.aperiodic.weight.grad.abs().sum().item(), 0.0)
 
+    def test_distillation_maps_teacher_voices_by_name(self):
+        """The batch carries the student's speaker indices; a teacher listing the voices in another order must
+        still be asked for the same voice (fr5v lists F1, M1, GF2 ... while a new config may list F1, GF2, M1)."""
+        torch.manual_seed(3)
+        teacher_a = TinyVoca(dataclasses.replace(Config(), speakers=("F1", "M1", "GF2"))).eval()
+        teacher_b = TinyVoca(dataclasses.replace(Config(), speakers=("GF2", "F1", "M1"))).eval()
+        state = teacher_a.state_dict()
+        perm = torch.tensor([2, 0, 1])   # teacher_b row i = teacher_a row perm[i]
+        for key in ("voices.weight", "frame_voices.weight"):
+            state[key] = state[key][perm]
+        teacher_b.load_state_dict(state)
+        for p in teacher_b.vocoder.parameters():
+            torch.nn.init.normal_(p, std=0.05)
+        teacher_a.vocoder.load_state_dict(teacher_b.vocoder.state_dict())
+        system = TrainingSystem(tier2_config(speakers=("F1", "GF2", "M1"))).eval()
+        B, N, T = 3, 8, 32
+        tokens = torch.randint(5, system.model.config.vocab_size, (B, N))
+        batch = {"tokens": tokens, "stress": torch.zeros_like(tokens), "token_lengths": torch.full((B,), N),
+                 "speakers": torch.tensor([0, 1, 2]), "durations": torch.full((B, N), 4, dtype=torch.long),
+                 "frame_lengths": torch.full((B,), T), "prosody": torch.randn(B, T, 3), "pitch_trusted": torch.ones(B, T),
+                 "mel": torch.randn(B, T, system.model.config.n_mels), "wave": torch.randn(B, T * system.model.config.hop)}
+        results = []
+        for teacher in (teacher_a, teacher_b):
+            torch.manual_seed(4)
+            _, terms, _ = system.objective(batch, teacher_probability=1.0, teacher_model=teacher, distill_weight=1.0,
+                                           random_phase=False)
+            results.append(float(terms["distill"]))
+        self.assertAlmostEqual(results[0], results[1], places=5)
+
     def test_tier2_onnx_export_matches_pytorch(self):
         torch.manual_seed(2)
         c = tier2_config()
