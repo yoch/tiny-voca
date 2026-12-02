@@ -305,6 +305,8 @@ def example_inputs(length=24):
 def export(model, path, external_noise=False, opset=17, optimized=False, omit_mask=True, sp_pause_threshold=0.5):
     if optimized and opset < 16:
         raise ValueError("the optimized graph needs opset 16 or later (ScatterElements with a reduction)")
+    if model.config.filter_pad != 1 or model.config.aperiodicity or model.config.aperiodicity_bands:
+        raise NotImplementedError("filter_pad > 1 and aperiodicity are not ported to the ONNX, C and JS synthesis yet")
     wrapper = Exportable(model, external_noise, optimized, omit_mask=omit_mask, sp_pause_threshold=sp_pause_threshold).eval()
     inputs = example_inputs()
     names = list(INPUTS)

@@ -126,13 +126,14 @@ class Predictor(nn.Module):
         return self.out(x) * mask[..., None]
 
 
-def pulse_train(f0, sample_rate, hop, limit=0.47, phase=None):
+def pulse_train(f0, sample_rate, hop, limit=0.47, phase=None, return_phase=False):
     """Band-limited pulse train [B, T*hop] with unit power for f0 [B, T] in Hz.
 
     Frame values sit at samples i*hop and are interpolated in the log domain.
     The sum of all harmonics below ``limit * sample_rate`` has the closed form
     sin((K+1/2)x) / (2 sin(x/2)) - 1/2; the top harmonic fades in and out so the
     signal stays continuous while the pitch glides. Float64 keeps the phase exact.
+    With ``return_phase`` also returns the phase theta [B, T*hop] in [0, 2 pi), 0 at each pulse.
     """
     frames = f0.shape[1]
     knots = torch.log(f0.double().clamp_min(1.0))
@@ -151,15 +152,20 @@ def pulse_train(f0, sample_rate, hop, limit=0.47, phase=None):
     tiny = denominator.abs() < 1e-7
     core = torch.where(tiny, whole, torch.sin((whole + 0.5) * theta) / torch.where(tiny, torch.ones_like(denominator), denominator) - 0.5)
     wave = core + (harmonics - whole) * torch.cos((whole + 1) * theta)
-    return (wave * torch.sqrt(2.0 / harmonics)).float()
+    wave = (wave * torch.sqrt(2.0 / harmonics)).float()
+    return (wave, theta.float()) if return_phase else wave
 
 
-def filtered(source, response, fft, hop, window):
-    """Time-varying filtering: response [B, frames, bins] multiplies the STFT."""
-    spectrum = torch.stft(source, fft, hop, window=window, center=True, pad_mode="constant", return_complex=True)
+def filtered(source, response, fft, hop, window, n_fft=None):
+    """Time-varying filtering: response [B, frames, bins] multiplies the STFT.
+
+    Each window of ``fft`` samples is zero-padded to ``n_fft`` points; with n_fft == fft the product is a
+    circular convolution inside the window, with n_fft >= 2 * fft it is a linear one."""
+    n_fft = n_fft or fft
+    spectrum = torch.stft(source, n_fft, hop, win_length=fft, window=window, center=True, pad_mode="constant", return_complex=True)
     if spectrum.shape[-1] != response.shape[1]:
         raise ValueError("filter frames do not match the source")
-    return torch.istft(spectrum * response.transpose(1, 2), fft, hop, window=window, center=True, length=source.shape[-1])
+    return torch.istft(spectrum * response.transpose(1, 2), n_fft, hop, win_length=fft, window=window, center=True, length=source.shape[-1])
 
 
 def cepstrum_response(causal, anticausal, fft):
@@ -171,6 +177,35 @@ def cepstrum_response(causal, anticausal, fft):
         buffer[..., fft - anticausal.shape[-1]:] = anticausal.flip(-1)
     spectrum = torch.fft.rfft(buffer, dim=-1)
     return torch.polar(torch.exp(spectrum.real.clamp(-14, 6)), spectrum.imag)
+
+
+def aperiodicity_table(c):
+    """Per speaker and harmonic-filter bin, the share of pulse power replaced by noise [S, bins]."""
+    frequency = torch.linspace(0, c.sample_rate / 2, c.synth_fft * c.filter_pad // 2 + 1)
+    return torch.stack([share * ((frequency - (cutoff - 500)) / 500).clamp(0, 1) for cutoff, share in c.aperiodicity])
+
+
+def band_weights(c):
+    """[bands, bins] linear interpolation in frequency between the aperiodicity band centers, flat beyond the ends."""
+    centers = torch.tensor(c.aperiodicity_bands, dtype=torch.float64)
+    frequency = torch.linspace(0, c.sample_rate / 2, c.synth_fft * c.filter_pad // 2 + 1, dtype=torch.float64)
+    weights = torch.zeros(len(centers), len(frequency), dtype=torch.float64)
+    upper = torch.searchsorted(centers, frequency).clamp(1, len(centers) - 1) if len(centers) > 1 else None
+    if upper is None:
+        return weights.add_(1).float()
+    lower = upper - 1
+    t = ((frequency - centers[lower]) / (centers[upper] - centers[lower])).clamp(0, 1)
+    columns = torch.arange(len(frequency))
+    weights[lower, columns] += 1 - t
+    weights[upper, columns] += t
+    return weights.float()
+
+
+def reversed_rows(noise, lengths):
+    """Each row's noise played backwards over its own length: a second stream,
+    independent sample by sample, that needs no extra random draw."""
+    position = torch.arange(noise.shape[1], device=noise.device)[None]
+    return noise.gather(1, (lengths[:, None] - 1 - position).clamp_min(0))
 
 
 class SourceFilter(nn.Module):
@@ -197,6 +232,14 @@ class SourceFilter(nn.Module):
         self.register_buffer("noise_lifter", lifter(c.noise_cep, 0), persistent=False)
         self.register_buffer("synth_window", torch.hann_window(c.synth_fft), persistent=False)
         self.register_buffer("noise_window", torch.hann_window(c.noise_fft), persistent=False)
+        if c.aperiodicity:
+            self.register_buffer("aperiodicity", aperiodicity_table(c), persistent=False)
+        if c.aperiodicity_bands:
+            bands = len(c.aperiodicity_bands)
+            self.aperiodic = nn.Linear(c.channels, bands + int(c.glottal_noise))
+            nn.init.zeros_(self.aperiodic.weight)
+            nn.init.zeros_(self.aperiodic.bias)
+            self.register_buffer("band_weights", band_weights(c), persistent=False)
 
     @staticmethod
     def _take(values, index):
@@ -209,13 +252,13 @@ class SourceFilter(nn.Module):
         sub = torch.arange(steps * frames + 3, device=lengths.device)[None].expand(len(lengths), -1)
         return torch.minimum(sub, (steps * lengths - 1).clamp_min(0)[:, None])
 
-    @staticmethod
-    def _shape(source, response, fft, hop, window):
+    def _shape(self, source, response, fft, hop, window):
         # Half a window of trailing zeros: the frames around an utterance's end are
         # then the same whether it stands alone or is padded inside a batch.
-        return filtered(F.pad(source, (0, fft // 2)), response, fft, hop, window)[:, :source.shape[-1]]
+        return filtered(F.pad(source, (0, fft // 2)), response, fft, hop, window,
+                        fft * self.config.filter_pad)[:, :source.shape[-1]]
 
-    def forward(self, hidden, f0, lengths, noise=None, phase=None):
+    def forward(self, hidden, f0, lengths, noise=None, phase=None, speakers=None):
         c = self.config
         frames = hidden.shape[1]
         samples = frames * c.hop
@@ -231,21 +274,48 @@ class SourceFilter(nn.Module):
             causal = 0.5 * (self._take(h[..., :c.cep_causal], here) + self._take(h[..., :c.cep_causal], following)) * self.causal_lifter
             anti = 0.5 * (self._take(h[..., c.cep_causal:split], here) + self._take(h[..., c.cep_causal:split], following)) * self.anti_lifter
             causal = torch.cat((causal[..., :1] + h[..., split:].flatten(1).gather(1, sub)[..., None], causal[..., 1:]), dim=-1)
-            harmonic_response = cepstrum_response(causal, anti, c.synth_fft)
+            harmonic_response = cepstrum_response(causal, anti, c.synth_fft * c.filter_pad)
             # Noise branch: one envelope per frame, four gains per frame for sharp consonants.
             n = self.noise(hidden)
             sub = self._subframes(frames, lengths, self.noise_steps)
             shape = self._take(n[..., :c.noise_cep], sub // self.noise_steps) * self.noise_lifter
             shape = torch.cat((shape[..., :1] + n[..., c.noise_cep:].flatten(1).gather(1, sub)[..., None], shape[..., 1:]), dim=-1)
-            noise_response = cepstrum_response(shape, None, c.noise_fft)
+            noise_response = cepstrum_response(shape, None, c.noise_fft * c.filter_pad)
             # Hold the last real pitch value through padding: the pitch glide inside an
             # utterance's final frame must not depend on what the batch was padded with.
             f0 = f0.float().gather(1, torch.minimum(torch.arange(frames, device=f0.device)[None], last))
-            pulses = pulse_train(f0, c.sample_rate, c.hop, c.harmonic_limit, phase) * audible
+            pulses, theta = pulse_train(f0, c.sample_rate, c.hop, c.harmonic_limit, phase, return_phase=True)
+            pulses = pulses * audible
             if noise is None:
                 noise = torch.randn(hidden.shape[0], samples, device=hidden.device)
-            wave = (self._shape(pulses, harmonic_response, c.synth_fft, c.synth_hop, self.synth_window)
-                    + self._shape(noise * audible, noise_response, c.noise_fft, c.noise_hop, self.noise_window))
+            noise = noise * audible
+            if c.aperiodicity:
+                if speakers is None:
+                    raise ValueError("this vocoder has per-speaker aperiodicity: pass speakers")
+                share = self.aperiodicity[speakers][:, None, :]
+                pulse_gain, noise_gain = (1 - share).sqrt(), share.sqrt()
+                aperiodic = reversed_rows(noise, lengths * c.hop) * audible
+                if c.aperiodicity_bands:
+                    bands = len(c.aperiodicity_bands)
+                    a = self.aperiodic(hidden)
+                    # Same sub-frame interpolation as the harmonic envelope, then bands -> bins.
+                    sub = self._subframes(frames, lengths, self.harmonic_steps)
+                    here, following = sub // self.harmonic_steps, torch.minimum((sub + 1) // self.harmonic_steps, last)
+                    logits = 0.5 * (self._take(a[..., :bands], here) + self._take(a[..., :bands], following))
+                    # sqrt(table) * sqrt(factor): no sqrt of the learned product, whose gradient is infinite at share 0.
+                    noise_gain = (noise_gain * ((2 * torch.sigmoid(logits)) @ self.band_weights).sqrt()).clamp(max=1.0)
+                    pulse_gain = (1 - noise_gain.square()).clamp_min(1e-8).sqrt()
+                    if c.glottal_noise:
+                        # Hold the last real frame through padding (as for f0) before interpolating to samples.
+                        held = a[..., bands].gather(1, torch.minimum(torch.arange(frames, device=a.device)[None], last))
+                        depth = 0.9 * torch.tanh(F.interpolate(held[:, None], size=samples, mode="linear", align_corners=False)[:, 0])
+                        aperiodic = aperiodic * (1 + depth * torch.cos(theta)).sqrt()
+                # Mixed excitation: pulses and a second noise stream share the harmonic envelope.
+                harmonic = (self._shape(pulses, harmonic_response * pulse_gain, c.synth_fft, c.synth_hop, self.synth_window)
+                            + self._shape(aperiodic, harmonic_response * noise_gain, c.synth_fft, c.synth_hop, self.synth_window))
+            else:
+                harmonic = self._shape(pulses, harmonic_response, c.synth_fft, c.synth_hop, self.synth_window)
+            wave = harmonic + self._shape(noise, noise_response, c.noise_fft, c.noise_hop, self.noise_window)
             return wave * audible
 
 
@@ -386,5 +456,5 @@ class TinyVoca(nn.Module):
         pitch = prosody[..., 0] + pitch_shift
         if pitch_jitter > 0:
             pitch = pitch + self.pitch_wobble(pitch.shape, pitch_jitter, seed, pitch.device)
-        wave = self.vocoder(acoustic, self.frequency(pitch), frame_lengths, noise=noise.to(hidden.device))
+        wave = self.vocoder(acoustic, self.frequency(pitch), frame_lengths, noise=noise.to(hidden.device), speakers=speakers)
         return wave, frame_lengths * self.config.hop, {"durations": durations, "prosody": prosody, "frame_mask": frame_mask}

@@ -427,7 +427,7 @@ def synthesize_with_refiner(
     pitch = prosody[..., 0] + pitch_shift
     if pitch_jitter > 0:
         pitch = pitch + model.pitch_wobble(pitch.shape, pitch_jitter, seed, pitch.device)
-    wave = model.vocoder(acoustic, model.frequency(pitch), frame_lengths, noise=noise.to(hidden.device))
+    wave = model.vocoder(acoustic, model.frequency(pitch), frame_lengths, noise=noise.to(hidden.device), speakers=speakers)
     return wave, frame_lengths * model.config.hop, {
         "durations": durations,
         "prosody": prosody,

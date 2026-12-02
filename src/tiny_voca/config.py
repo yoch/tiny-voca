@@ -5,6 +5,10 @@ import json
 CHECKPOINT_FORMAT = 4  # 2-3: byte tokens + learned aligner (rejected explicitly).
 ANNOTATION_VERSION = 4  # 4 separates vocab compatibility from effective E01 phonetic rules.
 
+# Config fields a run may branch (--init-from) across: they change only the waveform synthesis, or add vocoder
+# parameters whose fresh initialisation is a stated prior (the aperiodicity bands' initial shares).
+BRANCHABLE = frozenset({"filter_pad", "aperiodicity", "aperiodicity_bands", "glottal_noise"})
+
 
 def _digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
@@ -42,6 +46,23 @@ class Config:
     cep_anti: int = 16
     noise_cep: int = 32
     harmonic_limit: float = 0.47
+    # Zero-padding factor of the synthesis filters' FFT. 1 (legacy) multiplies an unpadded STFT by the response,
+    # i.e. circular convolution inside each window, which folds the filter's ringing back into the frame.
+    # 2 gives linear convolution (the response's ringing fits in the padding).
+    filter_pad: int = 1
+    # Trained-in mixed excitation, one (cutoff_hz, share) pair per speaker, or () for none (legacy): above the cutoff
+    # (500 Hz linear ramp), ``share`` of the pulse power is replaced by noise under the same harmonic envelope.
+    # A magnitude-only spectral loss prefers deterministic pulses to noise, so voices whose recordings are breathy
+    # get a strictly periodic, buzzy upper band unless the aperiodicity is imposed (DanielSuncost/tiny-voca-fr).
+    aperiodicity: tuple = ()
+    # Learned modulation of the aperiodicity table: band centers in Hz (increasing), or () for none. A linear head
+    # (zero init) predicts per frame and band a factor 2 * sigmoid(.) in (0, 2), interpolated linearly in frequency
+    # between centers (flat beyond the ends), that scales the speaker's fixed share (capped at 1). It starts at exactly
+    # the fixed table; a speaker with share 0 stays periodic.
+    aperiodicity_bands: tuple = ()
+    # With aperiodicity_bands: the aperiodic noise is amplitude-modulated by sqrt(1 + d cos(theta)) where theta is
+    # the pulse phase and d in (-0.9, 0.9) is predicted per frame, so breath noise can cluster around glottal closure.
+    glottal_noise: bool = False
     max_tokens: int = 512
     max_frames: int = 3000
     mel_mean: float = -5.0
@@ -65,15 +86,43 @@ class Config:
             raise ValueError("cepstrum orders must be well below half the synthesis FFT size")
         if min(self.encoder_layers, self.prosody_layers, self.acoustic_layers, self.kernel) < 1 or not self.kernel % 2:
             raise ValueError("layer counts must be positive and the kernel odd")
+        if self.filter_pad not in (1, 2, 4):
+            raise ValueError("filter_pad must be 1, 2 or 4")
+        if self.aperiodicity and (len(self.aperiodicity) != len(self.speakers)
+                                  or any(len(pair) != 2 or not 0 <= pair[1] <= 1 or pair[0] < 0 for pair in self.aperiodicity)):
+            raise ValueError("aperiodicity needs one (cutoff_hz >= 0, share in [0, 1]) pair per speaker")
+        bands = self.aperiodicity_bands
+        if bands and (not self.aperiodicity or any(b <= a for a, b in zip(bands, bands[1:])) or bands[0] < 0):
+            raise ValueError("aperiodicity_bands needs increasing centers >= 0 and the aperiodicity table it modulates")
+        if self.glottal_noise and not bands:
+            raise ValueError("glottal_noise needs aperiodicity_bands")
         if min(self.mel_scale, self.energy_scale) <= 0 or not 0 < self.harmonic_limit < 0.5:
             raise ValueError("invalid normalization scale or harmonic limit")
 
     def to_dict(self):
-        return asdict(self)
+        value = asdict(self)
+        if value["filter_pad"] == 1:    # legacy default: keep the dicts and fingerprints of older checkpoints
+            del value["filter_pad"]
+        if not value["aperiodicity"]:
+            del value["aperiodicity"]
+        else:
+            value["aperiodicity"] = [list(pair) for pair in value["aperiodicity"]]
+        if not value["aperiodicity_bands"]:
+            del value["aperiodicity_bands"]
+        else:
+            value["aperiodicity_bands"] = list(value["aperiodicity_bands"])
+        if not value["glottal_noise"]:
+            del value["glottal_noise"]
+        return value
 
     @classmethod
     def from_dict(cls, value):
-        return cls(**{**value, "speakers": tuple(value["speakers"])})
+        value = {**value, "speakers": tuple(value["speakers"])}
+        if "aperiodicity" in value:
+            value["aperiodicity"] = tuple(tuple(float(x) for x in pair) for pair in value["aperiodicity"])
+        if "aperiodicity_bands" in value:
+            value["aperiodicity_bands"] = tuple(float(x) for x in value["aperiodicity_bands"])
+        return cls(**value)
 
     @property
     def fingerprint(self):
