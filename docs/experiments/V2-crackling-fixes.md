@@ -1,6 +1,6 @@
 # V2 — Grésillement des voix graves : pistes de correction
 
-**Démarré le** 3 décembre 2026 · **Branche** `exp/tier2-asymmetric` · **Statut** : P0 à P3 faits (P2 et P3 ne valent que pour l'ajustement direct) ; grésillement du réseau localisé entre 1 et 2,5 kHz, dans la phase (section 6) ; test de dispersion forte en cours.
+**Démarré le** 3 décembre 2026 · **Branche** `exp/tier2-asymmetric` · **Statut** : P0 à P3 faits (P2 et P3 ne valent que pour l'ajustement direct) ; grésillement du réseau localisé entre 1 et 2,5 kHz, dans la phase (section 6) ; dispersion forte dans la bande sans effet.
 **Précédent** : [`V1-vocoder-diagnostics.md`](V1-vocoder-diagnostics.md) ; Tier 2 : [`T2-tier2-asymmetric.md`](T2-tier2-asymmetric.md).
 **Réserve** : `v1_fr5v_test_reserve.json` intacte, non utilisée ici.
 
@@ -233,8 +233,17 @@ position dans la trame n'a été mesuré.
 
 Hypothèse restante : à l'intérieur de chaque période, les impulsions du réseau sont trop cohérentes en phase entre 1
 et 2,5 kHz (un clic net par période dans cette bande), là où l'enregistrement étale l'énergie. Cela s'accorde avec
-l'effet de l'apériodicité fixe au-dessus de 1 kHz (section 0). Test en cours : dispersion de phase forte, confinée à
-1–2,5 kHz, à poids constants.
+l'effet de l'apériodicité fixe au-dessus de 1 kHz (section 0).
+
+**Dispersion forte confinée à la bande** (passe-tout sur le train d'impulsions, seulement entre 0,9 et 2,6 kHz : retard
+de groupe +D puis −D avec D = 5 ou 10 ms, ou phase aléatoire lisse ; graves et aigus vérifiés identiques, bande
+1,1–2,4 kHz décorrélée à −0,07…0,14) : seules les voix d'origine sont citées comme propres ; aucune des trois
+dispersions ne retire le grésillement. → l'hypothèse « impulsions trop cohérentes en phase dans la bande » n'est pas
+confirmée sous cette forme.
+
+Point ouvert : trois rendus libres du modèle publié (sans voix d'origine sur la même page) « semblent corrects », y
+compris le rendu ordinaire. Toute la localisation a été faite sur des rendus guidés par les contrôles du corpus ; il
+reste à vérifier, sur une même page avec la voix d'origine, que le rendu libre et le rendu guidé grésillent autant.
 
 Piste annexe, indépendante du grésillement : refaire la F0 des voix graves avec un extracteur qui voise mieux
 (FCPE, RMVPE), pour l'intonation.
