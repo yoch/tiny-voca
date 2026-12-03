@@ -215,10 +215,14 @@ class SpectrogramDiscriminator(nn.Module):
         return self.output(x), features
 
 
+CRITIC_RESOLUTIONS = ((512, 128), (1024, 256), (2048, 512))
+
+
 class Discriminators(nn.Module):
     """Training-only waveform critics. Never included in an inference export."""
 
-    def __init__(self, periods=(2, 3, 5, 7, 11), resolutions=((512, 128), (1024, 256), (2048, 512))):
+    def __init__(self, periods=(2, 3, 5, 7, 11), resolutions=None):
+        resolutions = CRITIC_RESOLUTIONS if resolutions is None else resolutions
         super().__init__()
         self.networks = nn.ModuleList([PeriodDiscriminator(p) for p in periods]
                                       + [SpectrogramDiscriminator(fft, hop) for fft, hop in resolutions])
@@ -232,9 +236,13 @@ def discriminator_loss(real, fake):
                for (r, _), (f, _) in zip(real, fake)) / len(real)
 
 
-def generator_gan_loss(real, fake):
+def generator_gan_loss(real, fake, matching_networks=None):
+    """Least-squares adversarial term over every critic, and feature matching over the critics listed in
+    ``matching_networks`` (indices into the critic list; None = all). Feature matching compares real and generated
+    activations at the same positions, so it is left out for critics whose scale is shorter than the pulse-timing
+    mismatch between the oscillator and the recording (it would reward a flat envelope)."""
     adversarial = sum((f-1).square().mean() for f, _ in fake) / len(fake)
-    matching = sum(F.l1_loss(f, r.detach())
-                   for (_, rs), (_, fs) in zip(real, fake) for r, f in zip(rs, fs))
-    matching = matching / sum(len(fs) for _, fs in fake)
+    keep = range(len(fake)) if matching_networks is None else matching_networks
+    pairs = [(r, f) for i in keep for r, f in zip(real[i][1], fake[i][1])]
+    matching = sum(F.l1_loss(f, r.detach()) for r, f in pairs) / len(pairs)
     return adversarial, matching

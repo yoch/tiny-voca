@@ -20,6 +20,7 @@ from torch.nn import functional as F
 from .config import CHECKPOINT_FORMAT, BRANCHABLE, Config
 from .data import AnnotatedDataset, BucketSampler, collate, release_memory
 from .losses import (
+    CRITIC_RESOLUTIONS,
     Discriminators,
     SpectralLoss,
     discriminator_loss,
@@ -274,7 +275,7 @@ def optimize_step(system, critics, optimizer, critic_optimizer, batch, step, rec
                 real_features = critics(real)
             with autocast():
                 fake_features = critics(fake)
-            adversarial, matching = generator_gan_loss(floats(real_features), floats(fake_features))
+            adversarial, matching = generator_gan_loss(floats(real_features), floats(fake_features), recipe.get("matching_critics"))
             gan = adversarial + recipe["feature_matching"] * matching
             # Fixed weights cannot balance these terms: measured at the waveform, the
             # adversarial gradient was under 1% of the spectral one, i.e. switched off.
@@ -449,6 +450,11 @@ def main():
     parser.add_argument("--gan-ramp", type=int, default=3000, help="Steps over which the adversarial term fades in while the critics warm up")
     parser.add_argument("--feature-matching", type=float, default=30.0, help="Feature-matching weight inside the adversarial term")
     parser.add_argument("--gan-scale-max", type=float, default=2000.0)
+    parser.add_argument("--extra-critic-resolutions", default="",
+                        help="Extra spectrogram critics FFT:HOP[,FFT:HOP...] added to the default ones, e.g. 128:32,256:64 "
+                             "(short windows see the energy distribution inside one glottal period)")
+    parser.add_argument("--extra-critics-adversarial-only", action="store_true",
+                        help="Leave the extra critics out of feature matching (adversarial term only)")
     parser.add_argument("--crop-samples", type=int, default=8192)
     parser.add_argument("--crops", type=int, default=2, help="Discriminator windows per utterance")
     parser.add_argument("--amp", choices=("none", "bf16"), default="none",
@@ -563,7 +569,14 @@ def main():
         train.preload(pool)
         if lead:
             validation.preload(validation_indices)
-    system, critics = TrainingSystem(c).to(args.device), Discriminators().to(args.device)
+    extra = [tuple(int(v) for v in item.split(":")) for item in args.extra_critic_resolutions.split(",") if item.strip()]
+    if any(len(r) != 2 or r[1] <= 0 or r[0] < r[1] for r in extra):
+        raise ValueError("--extra-critic-resolutions takes FFT:HOP pairs with FFT >= HOP > 0")
+    if args.extra_critics_adversarial_only and not extra:
+        parser.error("--extra-critics-adversarial-only needs --extra-critic-resolutions")
+    # Model first, critics second (the extra critics come last), so the RNG draws of a default run are unchanged.
+    system = TrainingSystem(c).to(args.device)
+    critics = Discriminators(resolutions=CRITIC_RESOLUTIONS + tuple(extra)).to(args.device)
     if args.compile_critics:
         # The generator step takes autograd.grad(..., retain_graph=True) through the critics, which compiled
         # backward functions with donated buffers refuse.
@@ -595,6 +608,10 @@ def main():
         recipe["amp"] = args.amp
     if args.gan_scale_every > 1:
         recipe["gan_scale_every"] = args.gan_scale_every
+    if extra:   # absent = the default critics, so recipes written before the option still resume
+        recipe["extra_critic_resolutions"] = [list(r) for r in extra]
+        if args.extra_critics_adversarial_only:
+            recipe["matching_critics"] = list(range(len(critics.networks) - len(extra)))
     teacher_model = None
     if args.distill_from:
         t_state = torch.load(args.distill_from, map_location=args.device, weights_only=True)
