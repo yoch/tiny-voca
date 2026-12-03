@@ -139,6 +139,37 @@ class Tier2Tests(unittest.TestCase):
             results.append(float(terms["distill"]))
         self.assertAlmostEqual(results[0], results[1], places=5)
 
+    def test_prosody_only_distillation_leaves_the_vocoder_heads_alone(self):
+        """--distill-mode prosody: the distillation term reaches the prosody head, never the vocoder heads."""
+        torch.manual_seed(5)
+        speakers = ("F1", "M1")
+        teacher = TinyVoca(dataclasses.replace(Config(), speakers=("M1", "F1"))).eval()
+        for p in teacher.parameters():
+            torch.nn.init.normal_(p, std=0.05) if p.ndim >= 2 else None
+        system = TrainingSystem(tier2_config(speakers=speakers))
+        for p in system.model.vocoder.parameters():
+            torch.nn.init.normal_(p, std=0.05)
+        B, N, T = 2, 8, 32
+        tokens = torch.randint(5, system.model.config.vocab_size, (B, N))
+        batch = {"tokens": tokens, "stress": torch.zeros_like(tokens), "token_lengths": torch.full((B,), N),
+                 "speakers": torch.tensor([0, 1]), "durations": torch.full((B, N), 4, dtype=torch.long),
+                 "frame_lengths": torch.full((B,), T), "prosody": torch.randn(B, T, 3), "pitch_trusted": torch.ones(B, T),
+                 "mel": torch.randn(B, T, system.model.config.n_mels), "wave": torch.randn(B, T * system.model.config.hop)}
+        grads = {}
+        for mode in ("all", "prosody"):
+            system.zero_grad(set_to_none=True)
+            torch.manual_seed(6)
+            _, terms, _ = system.objective(batch, teacher_probability=0.0, teacher_model=teacher, distill_weight=1.0,
+                                           distill_mode=mode, random_phase=False)
+            terms["distill"].backward()
+            head = system.model.vocoder.harmonic.weight.grad
+            grads[mode] = (0.0 if head is None else float(head.abs().sum()), float(system.model.prosody_head.weight.grad.abs().sum()),
+                           float(terms["distill"]))
+        self.assertGreater(grads["all"][0], 0.0)
+        self.assertEqual(grads["prosody"][0], 0.0)
+        self.assertGreater(grads["prosody"][1], 0.0)
+        self.assertLess(grads["prosody"][2], grads["all"][2])
+
     def test_tier2_onnx_export_matches_pytorch(self):
         torch.manual_seed(2)
         c = tier2_config()

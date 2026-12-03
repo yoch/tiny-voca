@@ -51,7 +51,8 @@ class TrainingSystem(nn.Module):
         self.mel_head = nn.Linear(config.effective_frame_channels, config.n_mels)   # auxiliary, not exported
         self.spectral = SpectralLoss(config.sample_rate)
 
-    def objective(self, batch, teacher_probability, weights=WEIGHTS, random_phase=True, prosody_grad_scale=1.0, teacher_model=None, distill_weight=0.0):
+    def objective(self, batch, teacher_probability, weights=WEIGHTS, random_phase=True, prosody_grad_scale=1.0, teacher_model=None, distill_weight=0.0,
+                  distill_mode="all"):
         """Loss on full utterances. Returns ``(loss, terms, auxiliary)``.
 
         ``teacher_probability`` is the per-utterance chance that the acoustic
@@ -117,15 +118,19 @@ class TrainingSystem(nn.Module):
                 t_hid, t_mask = teacher_model.encode(batch["tokens"], batch["stress"], batch["token_lengths"], t_speakers)
                 t_frames, t_fmask, _ = teacher_model.expand(t_hid, batch["durations"], t_mask, t_speakers)
                 t_phid, t_pros = teacher_model.predict_prosody(t_frames, t_fmask)
-                t_ac = teacher_model.decode(t_phid, condition.to(t_phid.dtype), t_fmask)
-                t_h = teacher_model.vocoder.harmonic(t_ac).float()
-                t_n = teacher_model.vocoder.noise(t_ac).float()
                 t_pros = t_pros.float()
-            s_h = m.vocoder.harmonic(acoustic).float()
-            s_n = m.vocoder.noise(acoustic).float()
-            distill = (masked_mean((s_h - t_h).abs().mean(-1), frame_mask)
-                       + masked_mean((s_n - t_n).abs().mean(-1), frame_mask)
-                       + 0.5 * masked_mean((prediction - t_pros).abs().mean(-1), frame_mask))
+                if distill_mode == "all":
+                    t_ac = teacher_model.decode(t_phid, condition.to(t_phid.dtype), t_fmask)
+                    t_h = teacher_model.vocoder.harmonic(t_ac).float()
+                    t_n = teacher_model.vocoder.noise(t_ac).float()
+            # Prosody (log F0, voiced logit, energy): always. Vocoder cepstra and gains: only in "all" mode, since a
+            # teacher with an artefact in its filters (the fr5v low-voice buzz) would hand it on.
+            distill = 0.5 * masked_mean((prediction - t_pros).abs().mean(-1), frame_mask)
+            if distill_mode == "all":
+                s_h = m.vocoder.harmonic(acoustic).float()
+                s_n = m.vocoder.noise(acoustic).float()
+                distill = distill + (masked_mean((s_h - t_h).abs().mean(-1), frame_mask)
+                                     + masked_mean((s_n - t_n).abs().mean(-1), frame_mask))
             loss = loss + distill_weight * distill
             terms["distill"] = distill
         with torch.no_grad():
@@ -249,7 +254,8 @@ def optimize_step(system, critics, optimizer, critic_optimizer, batch, step, rec
     probability = teacher_probability(step, recipe["teacher_hold"], recipe["teacher_ramp"], recipe["teacher_final"])
     prosody_grad_scale = float(recipe.get("prosody_grad_scale", 1.0))
     with autocast():
-        loss, metrics, auxiliary = system.objective(batch, probability, weights, prosody_grad_scale=prosody_grad_scale, teacher_model=teacher_model, distill_weight=float(recipe.get('distill_weight', 0.0)))
+        loss, metrics, auxiliary = system.objective(batch, probability, weights, prosody_grad_scale=prosody_grad_scale, teacher_model=teacher_model, distill_weight=float(recipe.get('distill_weight', 0.0)),
+                                                  distill_mode=recipe.get('distill_mode', 'all'))
     if step >= recipe["gan_start"]:
         wave = auxiliary["wave"]
         fake, real, index = crops(wave, batch["wave"], batch["frame_lengths"] * system.model.config.hop, recipe["crop_samples"], recipe["crops"])
@@ -484,7 +490,11 @@ def main():
     parser.add_argument("--compact-cache", action="store_true", help="Keep cached waveforms as int16 when exact (half the RAM)")
     parser.add_argument("--distill-from", type=Path, help="Frozen teacher checkpoint (inference.pt or checkpoint.pt) for cepstrum + prosody distillation")
     parser.add_argument("--distill-weight", type=float, default=1.0, help="Weight of the distillation loss when --distill-from is set")
+    parser.add_argument("--distill-mode", choices=("all", "prosody"), default="all",
+                        help="all: vocoder cepstra and gains + prosody; prosody: only the teacher's log F0, voicing and energy")
     args = parser.parse_args()
+    if args.distill_mode != "all" and not args.distill_from:
+        parser.error("--distill-mode needs --distill-from")
     if min(args.steps, args.batch_frames, args.max_batch, args.save_every, args.keep_every, args.log_every, args.crops, args.gan_ramp) < 1:
         parser.error("steps, batch limits and intervals must be positive")
     if args.max_seconds <= 0 or args.learning_rate <= 0 or args.lr_half_life <= 0 or not 0 <= args.teacher_final <= 1:
@@ -597,11 +607,14 @@ def main():
         teacher_model.eval()
         teacher_model.requires_grad_(False)
         missing = [s for s in c.speakers if s not in t_cfg.speakers]
-        mismatch = [k for k in ("vocab_size", "hop", "cep_causal", "cep_anti", "noise_cep", "synth_hop", "noise_hop")
-                    if getattr(t_cfg, k) != getattr(c, k)]
+        compared = ("vocab_size", "hop") + (("cep_causal", "cep_anti", "noise_cep", "synth_hop", "noise_hop")
+                                            if args.distill_mode == "all" else ())
+        mismatch = [k for k in compared if getattr(t_cfg, k) != getattr(c, k)]
         if missing or mismatch:
             raise ValueError(f"--distill-from teacher incompatible: voices missing {missing}, config differs on {mismatch}")
         recipe["distill_weight"] = float(args.distill_weight)
+        if args.distill_mode != "all":   # absent = "all", so recipes written before the option still resume
+            recipe["distill_mode"] = args.distill_mode
         recipe["distill_teacher"] = t_cfg.fingerprint   # a resume must use the same teacher configuration
     gan_cache = {}
     if world > 1:
