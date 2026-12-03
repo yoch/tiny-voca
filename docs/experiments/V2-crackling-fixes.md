@@ -241,9 +241,10 @@ de groupe +D puis −D avec D = 5 ou 10 ms, ou phase aléatoire lisse ; graves e
 dispersions ne retire le grésillement. → l'hypothèse « impulsions trop cohérentes en phase dans la bande » n'est pas
 confirmée sous cette forme.
 
-Point ouvert : trois rendus libres du modèle publié (sans voix d'origine sur la même page) « semblent corrects », y
-compris le rendu ordinaire. Toute la localisation a été faite sur des rendus guidés par les contrôles du corpus ; il
-reste à vérifier, sur une même page avec la voix d'origine, que le rendu libre et le rendu guidé grésillent autant.
+Rendu libre contre rendu guidé : trois rendus libres du modèle publié, jugés sans voix d'origine sur la même page,
+avaient semblé « corrects ». Vérification sur une page avec, pour 3 phrases M1, la voix d'origine, le rendu guidé et le
+rendu libre : les deux rendus grésillent sur les 3 phrases, le libre pire que le guidé sur l'une. La localisation faite
+sur des rendus guidés vaut donc pour l'usage réel ; un jugement sans référence à côté est plus indulgent.
 
 Piste annexe, indépendante du grésillement : refaire la F0 des voix graves avec un extracteur qui voise mieux
 (FCPE, RMVPE), pour l'intonation.
