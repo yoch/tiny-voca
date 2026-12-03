@@ -1,6 +1,6 @@
 # V2 — Grésillement des voix graves : pistes de correction
 
-**Démarré le** 3 décembre 2026 · **Branche** `exp/tier2-asymmetric` · **Statut** : P0 à P3 faits (P2 et P3 ne valent que pour l'ajustement direct) ; grésillement du réseau localisé entre 1 et 2,5 kHz, dans la phase (section 6) ; dispersion forte dans la bande sans effet.
+**Démarré le** 3 décembre 2026 · **Branche** `exp/tier2-asymmetric` · **Statut** : P0 à P3 faits (P2 et P3 ne valent que pour l'ajustement direct) ; grésillement du réseau localisé entre 1 et 2,5 kHz, dans la phase (section 6) ; dispersion forte dans la bande sans effet ; le défaut passe par l'enveloppe courte (≤ 5 ms) de cette bande.
 **Précédent** : [`V1-vocoder-diagnostics.md`](V1-vocoder-diagnostics.md) ; Tier 2 : [`T2-tier2-asymmetric.md`](T2-tier2-asymmetric.md).
 **Réserve** : `v1_fr5v_test_reserve.json` intacte, non utilisée ici.
 
@@ -245,6 +245,25 @@ Rendu libre contre rendu guidé : trois rendus libres du modèle publié, jugés
 avaient semblé « corrects ». Vérification sur une page avec, pour 3 phrases M1, la voix d'origine, le rendu guidé et le
 rendu libre : les deux rendus grésillent sur les 3 phrases, le libre pire que le guidé sur l'une. La localisation faite
 sur des rendus guidés vaut donc pour l'usage réel ; un jugement sans référence à côté est plus indulgent.
+
+**Échelle de temps** (amplitude du réseau avec la phase de l'enregistrement, dans 1–2,5 kHz, à des fenêtres STFT de
+43, 21, 11, 5 et 2,7 ms) : propre à 43, 21 et ~11 ms ; le grésillement revient à 5 ms et un peu plus à 2,7 ms.
+Complément : l'amplitude de l'enregistrement à 5 et 11 ms avec la structure fine du réseau n'est pas citée comme
+grésillante (une phrase nette, l'autre « différences fines »). → le grésillement passe par l'**enveloppe courte
+(≤ 5 ms) de la bande 1–2,5 kHz**, c'est-à-dire la répartition de l'énergie à l'intérieur de chaque période glottique
+(environ 10 ms pour M1).
+
+Sources : la branche bruit ne fournit que 10 à 14 % de l'énergie de M1 dans cette bande (3 à 4 % pour F1) ; la branche
+harmonique seule a la même enveloppe par période que le réseau complet. Les enveloppes moyennes par période ne
+tranchent pas (calage différent entre fermeture estimée et impulsion de l'oscillateur ; F1 propre s'écarte autant).
+
+Lien possible avec la recette : la perte spectrale d'entraînement utilise des fenêtres de 512, 1 024 et 2 048
+échantillons (21 à 85 ms) et un mel à 1 024 ; seuls les critiques GAN contraignent l'enveloppe à l'échelle de 5 ms. Pour
+une voix grave (période de 10 ms) l'erreur d'enveloppe au sein de la période est perceptible ; pour F1 (4 ms) elle se
+fond dans le timbre. Mesure à l'appui, à confirmer : l'erreur de log-amplitude réseau contre enregistrement dans
+1–2,5 kHz est égale pour M1 et F1 à la fenêtre de 512 (0,67–0,70 contre 0,65–0,67), mais nettement plus forte pour
+M1 à la fenêtre de 128 (0,93–0,96 contre 0,71). Réserves : l'écart existe aussi sous 1 kHz, et un décalage des
+impulsions entre réseau et enregistrement gonfle l'erreur à fenêtre courte davantage pour une période longue.
 
 Piste annexe, indépendante du grésillement : refaire la F0 des voix graves avec un extracteur qui voise mieux
 (FCPE, RMVPE), pour l'intonation.
