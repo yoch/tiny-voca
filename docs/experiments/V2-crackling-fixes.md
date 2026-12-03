@@ -1,6 +1,6 @@
 # V2 — Grésillement des voix graves : pistes de correction
 
-**Démarré le** 3 décembre 2026 · **Branche** `exp/tier2-asymmetric` · **Statut** : P0, P1 et P2 faits, tous négatifs pour le grésillement ; décision sur P3 en attente.
+**Démarré le** 3 décembre 2026 · **Branche** `exp/tier2-asymmetric` · **Statut** : P0 à P3 faits (P2 et P3 ne valent que pour l'ajustement direct) ; grésillement du réseau localisé entre 1 et 2,5 kHz, dans la phase (section 6) ; test de dispersion forte en cours.
 **Précédent** : [`V1-vocoder-diagnostics.md`](V1-vocoder-diagnostics.md) ; Tier 2 : [`T2-tier2-asymmetric.md`](T2-tier2-asymmetric.md).
 **Réserve** : `v1_fr5v_test_reserve.json` intacte, non utilisée ici.
 
@@ -87,10 +87,10 @@ repère ; contrôle F1 `chirp3`). Question : lequel grésille le moins, et l'un 
 ni la dispersion MELP dans les aigus, ni la phase glottique LF dans les graves, ne change le grésillement de M1
 (Tier 2) ni de NM (modèle publié), ni le son de F1.
 
-Lecture : sur un réseau entraîné, le grésillement ne tient pas à la phase nulle du train d'impulsions. Avec l'essai
-de V1 (dispersion dans l'ajustement direct : léger mieux, « sans être propre »), la piste « impulsions trop pointues »
-est écartée comme cause principale. Le passage direct de P1 à P4 (source glottique paramétrique), prévu si P1
-réussissait, ne se justifie pas.
+Lecture : aucun de ces passe-tout ne change le grésillement. Portée limitée : entre 1 et 2,5 kHz, la bande où il se
+trouve (section 6), `chirp3` ne décale le retard de groupe que d'environ 0,2 ms et les bras LF de moins de 1 ms, pour une
+période de 10 ms. P1 n'a donc pas testé une dispersion forte dans cette bande, et n'écarte pas l'hypothèse
+« impulsions trop cohérentes en phase entre 1 et 2,5 kHz ».
 
 ## 3. P2 — La F0 de M1
 
@@ -139,8 +139,8 @@ moins bonne en mel sur la phrase 2.
 partagent (FCPE 1, F0 stockée 2). Commentaire : « les deux grésillent **affreusement** ». Sur la phrase 3, celle où
 pyin perd le voisement, l'ajustement avec la F0 de FCPE est « beaucoup plus naturel en finale » (variante `base`).
 
-Lecture : la F0 ne cause pas le grésillement ; avec l'une ou l'autre courbe, l'ajustement direct grésille autant, et
-plus que le réseau (comme en V1). En revanche, la F0 stockée est fausse là où pyin ne voise pas, ce qui s'entend sur
+Lecture : avec l'une ou l'autre courbe, l'ajustement direct grésille autant, et plus que le réseau (comme en V1) ;
+voir la portée de ce résultat en section 5. En revanche, la F0 stockée est fausse là où pyin ne voise pas, ce qui s'entend sur
 l'intonation : c'est un défaut de données distinct, qui touche la prosodie et non le grésillement.
 
 ## 4. Bilan et décision
@@ -148,22 +148,93 @@ l'intonation : c'est un défaut de données distinct, qui touche la prosodie et 
 | Piste | Résultat |
 |---|---|
 | P0 facteur de crête pleine bande | échoue à la porte (13/21) : l'oreille seule juge |
-| P1 phase des impulsions, poids constants (MELP 1–3 ms, LF Rd 0,7–1,7) | « pareil » 11/11 : pas la cause |
-| P2 F0 de M1 (pyin contre FCPE) | pas la cause du grésillement ; F0 stockée fausse là où pyin ne voise pas (défaut de prosodie, à part) |
+| P1 phase des impulsions, poids constants (MELP 1–3 ms, LF Rd 0,7–1,7) | « pareil » 11/11 ; dispersion trop faible entre 1 et 2,5 kHz pour conclure (section 6) |
+| P2 F0 de M1 (pyin contre FCPE) | ne change pas le grésillement de l'ajustement direct (portée limitée, section 5) ; F0 stockée fausse là où pyin ne voise pas (défaut de prosodie, à part) |
 
-Ce qui reste établi : l'ajustement direct, qui a toute liberté par trame, F0 et durées oracle, grésille **plus** que le
-réseau, quelle que soit la F0 et la phase de la source ; le GAN, seul terme qui voit la forme d'onde, atténue le
-défaut ; le bruit apériodique le masque au prix du souffle.
+Ce bilan a été écrit avant P3 et avant la localisation sur le réseau ; il est remplacé par les sections 5 et 6 :
+P2 et P3 ne valent que pour l'ajustement direct, P1 n'a pas testé de dispersion forte entre 1 et 2,5 kHz, et le
+grésillement du réseau se trouve dans la phase de cette bande. P5 (apériodicité apprise) a déjà échoué une fois par
+effondrement des parts (section 0).
 
-Deux hypothèses restent ouvertes, et P3 les sépare :
+## 5. P3 — Perte ou représentation (ajustement direct 2×2)
 
-1. **la perte** : les pertes d'amplitude (stft, mel) admettent des solutions qui grésillent ; une perte sensible à la
-   phase ou à la forme d'onde (bras « perte » de P3) devrait alors donner un ajustement propre ;
-2. **la représentation** : l'enveloppe par trame (cepstre causal 80 + anticausal 16, tenue sur 10,7 ms) ne peut pas
-   reproduire M1 ; un cepstre anticausal plus long (bras `cep_anti` de P3) ou une tout autre tête (P6) serait nécessaire.
+Ajustement direct froid (contrôles libres par trame, F0 stockée, durées oracle), 1 500 itérations, 2 phrases M1,
+VM CPU Colab. Bras : `cep_anti` 16 (comme entraîné) ou 64 (2,7 ms de phase anticausale au lieu de 0,67 ms) ×
+perte d'amplitude seule (2·stft + 10·mel) ou la même plus les **critiques GAN figés** du modèle publié (état
+d'entraînement au pas 90 351 : adversarial + 30 × feature matching contre l'enregistrement, 2 extraits de 8 192
+échantillons par itération, gradient GAN ramené à 0,7 × celui de la reconstruction, comme à l'entraînement).
 
-P4 (source glottique paramétrique) n'est plus prioritaire après P1. P5 (apériodicité apprise) a déjà échoué une fois
-par effondrement des parts (section 0).
+Pertes finales (stft / mel) :
+
+| Phrase | `mag16` | `mag64` | `gan16` | `gan64` |
+|---|---|---|---|---|
+| 1 (`2e91…`) | 0,736 / 0,112 | 0,690 / 0,095 | 0,814 / 0,141 | 0,763 / 0,115 |
+| 2 (`0000…`) | 0,723 / 0,112 | 0,658 / 0,087 | 0,851 / 0,142 | 0,758 / 0,117 |
+
+La phase anticausale longue reconstruit mieux (mel −15 à −22 %). Les critiques coûtent de la reconstruction, comme
+attendu ; avec `cep_anti` 64, ce coût est presque effacé.
+
+Écoute à l'aveugle : chaque bras contre `mag16`, 2 phrases, + repère. **Verdict (décodé par script) :** repère
+reconnu ; « tout le reste est identique » (6/6).
+
+### Portée de P2 et P3 (correction)
+
+P2 et P3 ont été jugés sur l'**ajustement direct**, pas sur le réseau. L'inspection des spectrogrammes et des formes
+d'onde (même phrase M1, mêmes F0 et durées) montre que ce sont deux défauts différents :
+
+- l'ajustement direct grésille par un **train de clics** : au-dessus de 2,5 kHz, un clic isolé par période, presque rien
+  entre deux ; les passages soufflés de la voix d'origine y sont rendus par des impulsions strictement périodiques ;
+- le réseau ne fait pas cela : la périodicité de l'enveloppe des aigus à la période de F0 vaut 0,20 pour le réseau,
+  0,32 pour la voix d'origine et 0,55 pour l'ajustement (moyenne sur les trames fortes) ; de même, quatre mesures
+  antérieures (kurtosis 2–8 kHz, rugosité 30–150 Hz, apériodicité 500 Hz–1 kHz, facteur de crête) placent le réseau
+  de l'autre côté de la voix d'origine que l'ajustement.
+
+Conséquence : P2 et P3 montrent que ni la F0, ni des critiques GAN figés, ni une phase anticausale longue ne
+corrigent l'**ajustement direct**. Ils ne disent rien du grésillement du **réseau** : la F0, la perte et la
+représentation ne sont pas écartées pour lui, et ces résultats ne justifient pas P6.
+
+## 6. Localisation à l'oreille sur le réseau
+
+Après l'inspection des spectrogrammes, la localisation s'est faite par écoute directe (pas de paires : chaque version
+sous une lettre neutre, ordre tiré au hasard, « grésille oui / un peu / non »), sur deux phrases M1, avec le réseau
+fr5v 90k guidé par les contrôles du corpus (mêmes F0, durées et énergie que l'enregistrement, donc aligné sur lui).
+
+**Hybrides par bande** (masques complémentaires à phase nulle, transition ±8 %), cohérents sur les deux phrases :
+
+| Version | Grésille ? |
+|---|---|
+| enregistrement (témoin) | non, le meilleur |
+| enregistrement < 5 kHz + réseau > 5 kHz | non, le meilleur |
+| enregistrement < 2,5 kHz + réseau > 2,5 kHz | non (au pire très léger, ou souffle) |
+| réseau < 1 kHz + enregistrement > 1 kHz | non (idem) |
+| enregistrement < 1 kHz + réseau > 1 kHz | oui |
+| réseau < 2,5 kHz + enregistrement > 2,5 kHz | oui |
+| réseau < 5 kHz + enregistrement > 5 kHz | oui |
+| réseau (témoin) | oui |
+
+→ le grésillement du réseau est **entre 1 et 2,5 kHz**.
+
+**Amplitude contre phase dans cette bande** (STFT 1 024 / 128, le reste est l'enregistrement). Versions jugées les
+meilleures : l'enregistrement et l'amplitude du réseau avec la phase de l'enregistrement, sur les deux phrases ; la
+moitié 1–1,6 kHz du réseau sur une phrase seulement. Les autres versions n'ont pas été citées : amplitude de
+l'enregistrement avec la phase du réseau, amplitude du réseau lissée sur ±2 trames, réseau 1–2,5 kHz, réseau
+1,6–2,5 kHz.
+→ à l'échelle d'une fenêtre de 43 ms, le défaut n'est pas dans l'amplitude du réseau ; il passe par sa phase.
+
+**Jitter** (irrégularité d'une période à l'autre ajoutée à l'oscillateur : 0,5 / 1 / 2 % sur toutes les harmoniques,
+2 / 4 % au-dessus de 1 kHz) : toutes les versions grésillent, l'enregistrement non. → la régularité des impulsions
+d'une période à l'autre n'est pas la cause.
+
+**Mesures** (aucune ne sépare le réseau de l'enregistrement dans 1–2,5 kHz) : énergie de chaque impulsion selon sa
+position dans la trame ; variation d'énergie d'une période à l'autre ; rapport harmoniques / inter-harmoniques ;
+régularité de la phase d'une trame à l'autre. Sur la plupart, le réseau est un peu plus régulier que l'enregistrement.
+Remarque : la F0 de M1 (94–99 Hz) et de NM (87 Hz) est proche de la cadence des trames (93,75 Hz) ; aucun effet de
+position dans la trame n'a été mesuré.
+
+Hypothèse restante : à l'intérieur de chaque période, les impulsions du réseau sont trop cohérentes en phase entre 1
+et 2,5 kHz (un clic net par période dans cette bande), là où l'enregistrement étale l'énergie. Cela s'accorde avec
+l'effet de l'apériodicité fixe au-dessus de 1 kHz (section 0). Test en cours : dispersion de phase forte, confinée à
+1–2,5 kHz, à poids constants.
 
 Piste annexe, indépendante du grésillement : refaire la F0 des voix graves avec un extracteur qui voise mieux
 (FCPE, RMVPE), pour l'intonation.
