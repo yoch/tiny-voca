@@ -265,10 +265,15 @@ function fft(re, im) {
   }
 }
 
-function filtered(source, size, hop, frames, cepstrum) {
-  const since = now(), half = size / 2;
-  const window = Float64Array.from({ length: size }, (_, n) => 0.5 - 0.5 * Math.cos(2 * Math.PI * n / size));
+// Each window of `length` samples is zero-padded to `length * pad` points (config.filter_pad: linear instead of
+// circular convolution inside the window, as torch.stft with n_fft > win_length). With `mix` = { aperiodic, pulse,
+// noise }, the source and the aperiodic stream are mixed bin by bin (gains over the padded bins) before the response.
+function filtered(source, length, hop, frames, cepstrum, pad = 1, mix = null) {
+  const since = now(), size = length * pad, half = size / 2, margin = (size - length) / 2;
+  const window = Float64Array.from({ length: size }, (_, n) =>
+    n >= margin && n < margin + length ? 0.5 - 0.5 * Math.cos(2 * Math.PI * (n - margin) / length) : 0);
   const re = new Float64Array(size), im = new Float64Array(size), cr = new Float64Array(size), ci = new Float64Array(size);
+  const ar = mix ? new Float64Array(size) : null, ai = mix ? new Float64Array(size) : null;
   const sum = new Float64Array(frames * hop + size), weight = new Float64Array(sum.length);
   for (let f = 0; f < frames; f++) {
     const first = f * hop - half;
@@ -278,6 +283,18 @@ function filtered(source, size, hop, frames, cepstrum) {
       im[n] = 0;
     }
     fft(re, im);
+    if (mix) {
+      for (let n = 0; n < size; n++) {
+        const at = first + n;
+        ar[n] = at >= 0 && at < mix.aperiodic.length ? mix.aperiodic[at] * window[n] : 0;
+        ai[n] = 0;
+      }
+      fft(ar, ai);
+      for (let k = 0; k <= half; k++) {
+        re[k] = re[k] * mix.pulse[k] + ar[k] * mix.noise[k];
+        im[k] = im[k] * mix.pulse[k] + ai[k] * mix.noise[k];
+      }
+    }
     cr.fill(0); ci.fill(0);
     cepstrum(f, cr);
     fft(cr, ci);
@@ -439,25 +456,49 @@ export class TinyVoca {
 
     const acoustic = transformer(add(linear(told, frames, this.prosodyProjection), melody), frames, this.acousticStack, c.heads);
 
-    const samples = frames * c.hop;
-    const h = linear(acoustic, frames, this.harmonic), hw = this.harmonic.shape[0], hSteps = c.hop / c.synth_hop;
-    const voicedPart = filtered(pulseTrain(f0, c.hop, c.sample_rate, c.harmonic_limit), c.synth_fft, c.synth_hop, hSteps * frames + 3, (f, cepstrum) => {
-      const sub = Math.min(f, hSteps * frames - 1), here = Math.floor(sub / hSteps), next = Math.min(Math.floor((sub + 1) / hSteps), frames - 1);
-      for (let i = 0; i < c.cep_causal; i++) cepstrum[i] = 0.5 * (h[here * hw + i] + h[next * hw + i]) * lifter(i);
-      for (let i = 0; i < c.cep_anti; i++) {
-        const at = c.cep_causal + i;
-        cepstrum[c.synth_fft - 1 - i] = 0.5 * (h[here * hw + at] + h[next * hw + at]) * lifter(i + 1);
-      }
-      cepstrum[0] += h[here * hw + c.cep_causal + c.cep_anti + sub % hSteps];
-    });
-    const g = linear(acoustic, frames, this.noise), gw = this.noise.shape[0], gSteps = c.hop / c.noise_hop;
-    const noisePart = filtered(noise || gaussianNoise(samples, seed), c.noise_fft, c.noise_hop, gSteps * frames + 3, (f, cepstrum) => {
-      const sub = Math.min(f, gSteps * frames - 1), here = Math.floor(sub / gSteps);
-      for (let i = 0; i < c.noise_cep; i++) cepstrum[i] = g[here * gw + i] * lifter(i);
-      cepstrum[0] += g[here * gw + c.noise_cep + sub % gSteps];
-    });
+    const h = linear(acoustic, frames, this.harmonic), g = linear(acoustic, frames, this.noise);
+    const audio = vocode(c, h, g, f0, frames, noise || gaussianNoise(frames * c.hop, seed), voice);
     lent = [];
     spare = new Map();
-    return { audio: add(voicedPart, noisePart), durations, f0 };
+    return { audio, durations, f0 };
   }
+}
+
+// Source-filter synthesis from the two head outputs: h [frames, cep_causal + cep_anti + hop / synth_hop] and
+// g [frames, noise_cep + hop / noise_hop], f0 [frames] in Hz, noise [frames * hop]. Honours config.filter_pad and
+// the fixed per-speaker config.aperiodicity table (the aperiodic stream is the noise played backwards).
+export function vocode(c, h, g, f0, frames, noise, voice = 0) {
+  if (c.aperiodicity_bands && c.aperiodicity_bands.length) throw new Error("learned aperiodicity bands are not supported");
+  const samples = frames * c.hop, pad = c.filter_pad || 1;
+  const hw = c.cep_causal + c.cep_anti + c.hop / c.synth_hop, hSteps = c.hop / c.synth_hop, hSize = c.synth_fft * pad;
+  let mix = null;
+  if (c.aperiodicity && c.aperiodicity.length) {
+    const [cutoff, share] = c.aperiodicity[voice], bins = hSize / 2 + 1;
+    const pulse = new Float64Array(bins), aperiodic = new Float64Array(bins);
+    for (let k = 0; k < bins; k++) {
+      const frequency = Math.fround(k * (c.sample_rate / 2) / (bins - 1));
+      const part = Math.fround(share * clamp((frequency - (cutoff - 500)) / 500, 0, 1));
+      pulse[k] = Math.fround(Math.sqrt(Math.fround(1 - part)));
+      aperiodic[k] = Math.fround(Math.sqrt(part));
+    }
+    const reversed = new Float32Array(samples);
+    for (let n = 0; n < samples; n++) reversed[n] = noise[samples - 1 - n];
+    mix = { aperiodic: reversed, pulse, noise: aperiodic };
+  }
+  const voicedPart = filtered(pulseTrain(f0, c.hop, c.sample_rate, c.harmonic_limit), c.synth_fft, c.synth_hop, hSteps * frames + 3, (f, cepstrum) => {
+    const sub = Math.min(f, hSteps * frames - 1), here = Math.floor(sub / hSteps), next = Math.min(Math.floor((sub + 1) / hSteps), frames - 1);
+    for (let i = 0; i < c.cep_causal; i++) cepstrum[i] = 0.5 * (h[here * hw + i] + h[next * hw + i]) * lifter(i);
+    for (let i = 0; i < c.cep_anti; i++) {
+      const at = c.cep_causal + i;
+      cepstrum[hSize - 1 - i] = 0.5 * (h[here * hw + at] + h[next * hw + at]) * lifter(i + 1);
+    }
+    cepstrum[0] += h[here * hw + c.cep_causal + c.cep_anti + sub % hSteps];
+  }, pad, mix);
+  const gw = c.noise_cep + c.hop / c.noise_hop, gSteps = c.hop / c.noise_hop;
+  const noisePart = filtered(noise.subarray(0, samples), c.noise_fft, c.noise_hop, gSteps * frames + 3, (f, cepstrum) => {
+    const sub = Math.min(f, gSteps * frames - 1), here = Math.floor(sub / gSteps);
+    for (let i = 0; i < c.noise_cep; i++) cepstrum[i] = g[here * gw + i] * lifter(i);
+    cepstrum[0] += g[here * gw + c.noise_cep + sub % gSteps];
+  }, pad);
+  return add(voicedPart, noisePart);
 }
