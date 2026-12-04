@@ -1,6 +1,6 @@
 # V2 — Grésillement des voix graves : pistes de correction
 
-**Démarré le** 3 décembre 2026 · **Branche** `exp/tier2-asymmetric` · **Statut** : P0 à P3 faits (P2 et P3 ne valent que pour l'ajustement direct) ; grésillement du réseau localisé entre 1 et 2,5 kHz, dans la phase (section 6) ; dispersion forte dans la bande sans effet ; le défaut passe par l'enveloppe courte (≤ 5 ms) de cette bande.
+**Démarré le** 3 décembre 2026 · **Branche** `exp/tier2-asymmetric` · **Statut** : P0 à P3 faits (P2 et P3 ne valent que pour l'ajustement direct) ; grésillement du réseau localisé entre 1 et 2,5 kHz, dans la phase (section 6) ; dispersion forte dans la bande sans effet ; le défaut passe par l'enveloppe courte (≤ 5 ms) de cette bande ; des critiques spectraux courts n'y changent rien (section 7).
 **Précédent** : [`V1-vocoder-diagnostics.md`](V1-vocoder-diagnostics.md) ; Tier 2 : [`T2-tier2-asymmetric.md`](T2-tier2-asymmetric.md).
 **Réserve** : `v1_fr5v_test_reserve.json` intacte, non utilisée ici.
 
@@ -264,6 +264,24 @@ fond dans le timbre. Mesure à l'appui, à confirmer : l'erreur de log-amplitude
 1–2,5 kHz est égale pour M1 et F1 à la fenêtre de 512 (0,67–0,70 contre 0,65–0,67), mais nettement plus forte pour
 M1 à la fenêtre de 128 (0,93–0,96 contre 0,71). Réserves : l'écart existe aussi sous 1 kHz, et un décalage des
 impulsions entre réseau et enregistrement gonfle l'erreur à fenêtre courte davantage pour une période longue.
+
+## 7. Essai : critiques spectraux courts (Tier 2, F1 + M1, 0 → 35k)
+
+Suggestion de l'agent externe, corrigée : deux critiques spectraux à fenêtres courtes, `(128, 32)` et `(256, 64)` (5,3 et
+10,7 ms), ajoutés après les critiques existants (`--extra-critic-resolutions 128:32,256:64`) et **exclus du feature
+matching** (`--extra-critics-adversarial-only`) : le feature matching compare réel et généré position par position, et les
+impulsions de l'oscillateur ne sont pas calées sur l'enregistrement, donc à cette échelle il récompenserait une enveloppe
+plate. Code `6b499e5` (un run sans ces options est identique à avant ; tests `tests/test_short_critics.py`).
+
+Run apparié au premier essai Tier 2 (mêmes données, config, graine et recette ; Colab L4, bf16) : 2,0 it/s pendant le GAN
+au lieu de 2,6–2,85 ; 11,3 unités (une première tentative a été perdue avec sa VM, faute d'états rapatriés en cours de
+route ; la relance rapatriait chaque état).
+
+Validation à 35k, critiques courts / témoin : mel prédit 0,509 / 0,506 ; mel réel 0,486 / 0,484 ; pitch 1,42 / 1,37 demi-ton ;
+pauses 0,984 / 0,984 ; voisement 0,964 / 0,965.
+
+Écoute à l'aveugle (M1 phrases 1, 2, 3 ; F1 phrases 1 et 3 ; repère reconnu) : « les voix F sont bonnes, les voix M grésillent
+beaucoup dans les deux cas ». **Aucun effet** des critiques courts sur le grésillement.
 
 Piste annexe, indépendante du grésillement : refaire la F0 des voix graves avec un extracteur qui voise mieux
 (FCPE, RMVPE), pour l'intonation.
