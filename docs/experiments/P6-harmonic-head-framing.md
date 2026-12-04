@@ -1,6 +1,6 @@
 # P6 — Cadrage : une branche harmonique capable de suivre la période
 
-**Date** : 4 décembre 2026 · **Branche** `exp/tier2-asymmetric` · **Statut** : cadrage, rien d'implémenté.
+**Date** : 4 décembre 2026 · **Branche** `exp/tier2-asymmetric` · **Statut** : porte CPU franchie par O3 (section 9) ; implémentation à faire.
 **Entrée** : [`V2-crackling-fixes.md`](V2-crackling-fixes.md) (sections 6 à 9). En parallèle, l'apériodicité fixe et
 `filter_pad` sont portés vers l'ONNX, le C et le JS (piste « compromis »).
 
@@ -138,3 +138,52 @@ paramètres, RTF ONNX ; puis Tier 2 F1 + M1 depuis zéro jusqu'à 35k (Colab L4,
 2. Calage GCI prérequis de O3 : **à tester** (porte, étapes 0 et 3).
 3. Masque borné : **oui**, avec identité à l'initialisation ; amplitude `exp(0,7 · tanh(m))` ∈ [0,5 ; 2], phase
    `(π/2) · tanh(p)` ; bornes à valider à l'étape 1.
+
+## 9. Résultats de la porte (4 décembre)
+
+Deux phrases M1 du corpus (`2e91…`, `0000…`), réseau publié fr5v 90k en rendu guidé ; écoute directe par hybride de bande
+(seule la bande 1–2,5 kHz vient du modèle, le reste de l'enregistrement), lettres neutres, ordre tiré au hasard.
+
+**Étape 0, calage.** GCI : dans chaque période nominale, pente négative maximale de la bande 50–900 Hz ; θ tiré des GCI sur
+les intervalles fiables ([0,6 ; 1,5] × T0, trames voisées), intégration de la F0 ailleurs. Corrélation avec l'enregistrement
+sous 900 Hz, non calé → calé : −0,12 → 0,46 et −0,14 → 0,57 (une troisième phrase, mal calée à 0,19, est écartée). Dans
+1–2,5 kHz, la corrélation de forme d'onde bouge peu (−0,09 → 0,08) : à ces fréquences, la phase du filtre domine.
+
+**Étapes 1 et 2, masques oracle** sur la seule sortie harmonique, 0,8–4 kHz. Part de l'énergie harmonique de la bande qui
+dépasse les bornes (|M| ∈ [0,5 ; 2], phase ±π/2) : 54–57 % ; phase au-delà de ±π/2 : 36–39 %. Masque restreint : par trame
+du modèle et par bin, ajustement pondéré d'une série de Fourier d'ordre 2 en θ sur les trames STFT des trames j − 1 à j + 1,
+puis bornes.
+
+| Version (bande 1–2,5 kHz) | Écart à court terme (128) | Grésille ? phrase 1 / 2 |
+|---|---:|---|
+| enregistrement | — | non / non |
+| réseau calé, sans masque | 0,83–0,90 | **oui / oui** |
+| masque libre | 0,07–0,08 | non / non |
+| masque borné 256 / 64 | 0,53–0,55 | non / non |
+| masque borné 128 / 32 | 0,57–0,59 | non / non |
+| **masque restreint 128 / 32** | 0,77–0,82 | **non / non** |
+| masque restreint 256 / 64 | 0,74–0,77 | non / « un peu ? » |
+
+Les « non » ne sont pas tous aussi propres, mais jugés acceptables et difficiles à départager. L'écart mesuré ne prédisait
+pas ce résultat.
+
+**Étape 3, vocodeur actuel calé** (ajustement direct froid, contrôles libres par trame, θ fixé aux GCI, 1 500 itérations,
+VM CPU Colab). Pertes finales, pertes habituelles / + perte à 5 ms (128 / 32, 0,8–4 kHz, trames voisées) :
+mel 0,077 / 0,096–0,099 et erreur à 5 ms 0,95–1,02 / 0,48–0,51 (ajustements non calés de V1 : mel 0,11–0,12). Écoute par
+hybride : **les deux grésillent**, sur les deux phrases.
+
+**Lecture.** La branche harmonique actuelle ne peut pas produire le contenu de 1–2,5 kHz d'une voix grave, même calée,
+libre par trame et poussée par une perte à 5 ms. Un masque complexe borné, fonction de la trame et de la phase glottique,
+le peut à l'oreille, avec la fenêtre 128 / 32 de préférence. O3 est donc justifié, avec ces réserves :
+
+- le masque restreint est un **oracle** ajusté sur l'enregistrement : rien ne montre encore que le petit réseau saura le
+  prédire à partir de ses entrées ;
+- les bornes (±6 dB, ±π/2) coupent plus de la moitié de l'énergie et restent pourtant acceptables ; on peut les garder,
+  ou les élargir un peu ;
+- deux phrases, un auditeur.
+
+**Suite proposée.** O3 à 128 / 32 (masque sur la sortie harmonique, 0,8–4 kHz, borné, identité à l'initialisation ; entrées :
+sortie de `acoustic_stack` sur-échantillonnée, cos/sin θ et 2θ, log F0), entraîné avec l'oscillateur calé sur les GCI et la
+perte à 5 ms masquée ; implémentation, tests (identité, parité ONNX), budget et RTF sur CPU ; puis Tier 2 F1 + M1 depuis zéro
+jusqu'à 35k sur L4, apparié au premier essai, et écoute « grésille / souffle ».
+
