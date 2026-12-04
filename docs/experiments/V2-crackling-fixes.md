@@ -1,6 +1,6 @@
 # V2 — Grésillement des voix graves : pistes de correction
 
-**Démarré le** 3 décembre 2026 · **Branche** `exp/tier2-asymmetric` · **Statut** : P0 à P3 faits (P2 et P3 ne valent que pour l'ajustement direct) ; grésillement du réseau localisé entre 1 et 2,5 kHz, dans la phase (section 6) ; dispersion forte dans la bande sans effet ; le défaut passe par l'enveloppe courte (≤ 5 ms) de cette bande ; des critiques spectraux courts n'y changent rien (section 7).
+**Démarré le** 3 décembre 2026 · **Branche** `exp/tier2-asymmetric` · **Statut** : P0 à P3 faits (P2 et P3 ne valent que pour l'ajustement direct) ; grésillement du réseau localisé entre 1 et 2,5 kHz, dans la phase (section 6) ; dispersion forte dans la bande sans effet ; le défaut passe par l'enveloppe courte (≤ 5 ms) de cette bande ; ni des critiques spectraux courts ni un remodelage de l'enveloppe n'y changent rien (sections 7–9).
 **Précédent** : [`V1-vocoder-diagnostics.md`](V1-vocoder-diagnostics.md) ; Tier 2 : [`T2-tier2-asymmetric.md`](T2-tier2-asymmetric.md).
 **Réserve** : `v1_fr5v_test_reserve.json` intacte, non utilisée ici.
 
@@ -282,6 +282,29 @@ pauses 0,984 / 0,984 ; voisement 0,964 / 0,965.
 
 Écoute à l'aveugle (M1 phrases 1, 2, 3 ; F1 phrases 1 et 3 ; repère reconnu) : « les voix F sont bonnes, les voix M grésillent
 beaucoup dans les deux cas ». **Aucun effet** des critiques courts sur le grésillement.
+
+## 8. Essai : remodeler l'enveloppe dans la période (poids constants)
+
+Enveloppe moyenne de la bande 1–2,5 kHz sur une période (3 phrases M1, normalisée, de 0 à 90 %) : enregistrement
+1,45 → 0,60 → 1,50 (forte remontée avant la fermeture suivante) ; réseau 1,22 → 0,69 → 0,90. La bande 1–2,5 kHz du réseau
+a été multipliée par un gain fonction de la phase de l'oscillateur, pour lui donner la forme de l'enregistrement (trois
+calages) ou une montée en cosinus avant chaque impulsion ; vérifié : l'enveloppe obtenue suit celle de l'enregistrement
+(1,44 → 0,53 → 1,55). Écoute directe, 2 phrases : seuls les enregistrements sont propres ; les quatre variantes grésillent.
+
+Lecture : la forme **moyenne** de l'enveloppe dans la période n'est pas en cause. Ce que l'amplitude à court terme de
+l'enregistrement apporte (section 6) tient à autre chose : variations d'une période à l'autre, détail spectral à 5 ms,
+ou les deux.
+
+## 9. Bilan au 4 décembre
+
+Établi à l'oreille sur le réseau : le grésillement des voix graves est entre 1 et 2,5 kHz, porté par l'amplitude à court
+terme (≤ 5 ms), pas par le spectre à 43 ms. Rien de ce qui a été essayé ne le retire : F0, jitter, phase des impulsions
+(faible ou forte, dans la bande ou partout), critiques spectraux courts, forme moyenne de l'enveloppe dans la période.
+Seule l'apériodicité fixe le masque, au prix du souffle (réentraînement fr5v, section 0).
+
+Options : accepter le compromis de l'apériodicité fixe (réentraînement fr5v à 70k–90k jugé « globalement correct »,
+WER inchangé, mais non exportable sans portage) ; ou une autre forme de synthèse pour la branche harmonique (P6), plus
+coûteuse, à cadrer d'abord.
 
 Piste annexe, indépendante du grésillement : refaire la F0 des voix graves avec un extracteur qui voise mieux
 (FCPE, RMVPE), pour l'intonation.
