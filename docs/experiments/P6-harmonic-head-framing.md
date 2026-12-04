@@ -82,22 +82,59 @@ Les impulsions tombent alors au bon endroit, et une perte spectrale à 5 ms (STF
 valable. À l'inférence, rien ne change : θ vient de la F0 prédite. Ce calage est utile quelle que soit l'option retenue, et
 il se teste d'abord sur l'ajustement direct (V1) : un ajustement calé, avec la perte à 5 ms, grésille-t-il encore ?
 
-## 6. Premier essai proposé
+## 6. Retour de l'agent externe et porte révisée (4 décembre)
 
-- D'abord, sur CPU : extraction des GCI et ajustement direct calé avec perte à 5 ms (section 5), écouté contre
-  l'ajustement non calé. S'il est propre, la combinaison O3 + calage devient le candidat ; sinon, revoir.
-- O3, derrière une option de `Config` (par exemple `harmonic_residual: {"fft": 512, "hop": 64, "band": [800, 4000]}`).
-- Avant tout GPU : tests unitaires (identité à l'initialisation, parité PyTorch ↔ ONNX sur poids aléatoires), budget de
-  paramètres et RTF ONNX.
-- Entraînement : Tier 2 F1 + M1 depuis zéro jusqu'à 35k (Colab L4, environ 3 à 4 h, 9 à 11 unités), apparié au premier essai
-  Tier 2 (mêmes données, graine, recette) ; rapatrier chaque état en cours de route.
-- Jugement : écoute à l'aveugle M1 phrases 1 à 3 et F1 en contrôle contre Tier 2 35k, avec repère ; deux questions,
-  « lequel grésille » et « lequel souffle ». Puis WER sur le protocole figé avant toute suite.
+Retenu tel quel :
 
-## 7. Questions pour la conception
+- masque sur la **sortie harmonique seule** (la branche bruit pèse 10–14 % dans 1–2,5 kHz et ne porte pas le défaut), à
+  l'identité à l'initialisation (projection finale à zéro), borné ;
+- perte à 5 ms **masquée** sur les zones non voisées et là où l'intervalle entre deux GCI sort de [0,6 · T0 ; 1,5 · T0],
+  avec retour à l'intégration de la F0 pour θ ;
+- entrées du réseau O3 à la cadence 64 : sortie de `acoustic_stack` sur-échantillonnée, (cos θ, sin θ, cos 2θ, sin 2θ),
+  log F0 ; 2 blocs ConvNeXt (C = 64–96), ~80–130 k paramètres.
 
-1. Le masque doit-il porter sur la seule sortie harmonique, ou sur la somme harmonique + bruit ?
-2. Le calage GCI (section 5) est-il un prérequis de O3, ou O3 peut-il apprendre avec le seul GAN ? Les critiques courts
-   suggèrent que non.
-3. Le masque doit-il être borné (par exemple gain dans [0,5 ; 2], rotation de phase limitée) pour éviter qu'il
-   remplace le filtre au lieu de le corriger ?
+Corrigé :
+
+1. **La fenêtre du masque n'est pas tranchée.** Proposition reçue : `fft = 256, hop = 64` (réutilise les noyaux 256 / 64
+   de la branche bruit dans `export.py`, coût STFT ÷ 4). Mais dans V2 section 6, la fenêtre de 256 (11 ms) avec la phase de
+   l'enregistrement était « plutôt propre » ; le grésillement revenait à 128 (5,3 ms) et à 64. À 256 / 64, la correction doit
+   donc passer en partie par la **phase** du masque, la composante qu'on propose de borner à ±π/2. La fenêtre et les bornes
+   (±6 dB, ±π/2) se mesurent (porte, étape 1), elles ne se décident pas.
+2. **Une porte sur l'ajustement direct serait illisible.** L'ajustement froid a son propre défaut (train de clics au-dessus
+   de 2,5 kHz), sur lequel P2 et P3 ont buté. La porte se fait sur le **rendu guidé du réseau**, jugé par hybride de bande
+   (le reste est l'enregistrement), avec l'enregistrement et `net[1-2.5]` sur la page.
+3. **Un masque libre est nécessaire, pas suffisant.** Un masque libre peut recopier chaque période ; le réseau O3, lui, ne
+   voit que des grandeurs à la cadence des trames et θ : il ne peut produire qu'une fonction de (trame, θ). V2 section 8
+   montre qu'une forme moyenne en θ ne fait rien. La porte doit donc tester un masque **restreint à ce que le réseau peut
+   exprimer**.
+4. « Le calage GCI est un prérequis » repose sur un seul résultat nul (les critiques courts) : c'est l'hypothèse testée,
+   pas un acquis.
+
+## 7. Porte révisée (CPU, avant toute implémentation)
+
+0. **Calage.** Extraire les GCI des enregistrements et refaire le rendu guidé du réseau avec θ tiré de ces GCI. Vérifier que
+   le calage a pris : la corrélation de bande entre rendu et enregistrement doit augmenter. Sinon, tout résultat nul
+   suivant est ininterprétable.
+1. **Masque oracle borné.** Masque complexe `T / N` (enregistrement sur réseau) dans 0,8–4 kHz, à 256 / 64 et à 128 / 32,
+   coupé aux bornes proposées ; rapporter la part d'énergie qui touche les bornes ; écoute par hybride.
+2. **Masque oracle restreint.** Par trame du modèle et par bin, ajustement aux moindres carrés d'une série de Fourier
+   d'ordre 2 en θ ; même écoute.
+3. **Bras externe 1** (`SourceFilter` seul, calé, perte 128 / 32 dans 0,8–4 kHz), jugé aussi par hybride : un résultat
+   positif voudrait dire qu'aucune nouvelle tête n'est nécessaire. Il demande de vrais ajustements (calcul plus lourd).
+
+Lecture :
+
+- masque borné et restreint tous deux propres → O3 à cette fenêtre est un vrai candidat ;
+- borné propre, restreint grésillant → O3 tel que conçu ne peut pas marcher (≈ 10 unités L4 évitées) ;
+- borné grésillant à 256 mais pas à 128 → la fenêtre ou les bornes sont mauvaises.
+
+Ensuite seulement : O3 derrière une option de `Config`, tests (identité à l'initialisation, parité PyTorch ↔ ONNX), budget de
+paramètres, RTF ONNX ; puis Tier 2 F1 + M1 depuis zéro jusqu'à 35k (Colab L4, ~3–4 h, 9–11 unités), apparié au premier essai,
+états rapatriés en cours de route ; écoute à l'aveugle (grésille / souffle) contre Tier 2 35k, puis WER sur le protocole figé.
+
+## 8. Questions pour la conception (réponses du 4 décembre)
+
+1. Masque sur la sortie harmonique seule : **oui**.
+2. Calage GCI prérequis de O3 : **à tester** (porte, étapes 0 et 3).
+3. Masque borné : **oui**, avec identité à l'initialisation ; amplitude `exp(0,7 · tanh(m))` ∈ [0,5 ; 2], phase
+   `(π/2) · tanh(p)` ; bornes à valider à l'étape 1.
