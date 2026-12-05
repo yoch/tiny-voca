@@ -7,7 +7,8 @@ ANNOTATION_VERSION = 4  # 4 separates vocab compatibility from effective E01 pho
 
 # Config fields a run may branch (--init-from) across: they change only the waveform synthesis, or add vocoder
 # parameters whose fresh initialisation is a stated prior (the aperiodicity bands' initial shares).
-BRANCHABLE = frozenset({"filter_pad", "aperiodicity", "aperiodicity_bands", "glottal_noise"})
+BRANCHABLE = frozenset({"filter_pad", "aperiodicity", "aperiodicity_bands", "glottal_noise",
+                        "harmonic_mask_order", "mask_fft", "mask_band"})
 
 
 def _digest(value):
@@ -88,6 +89,14 @@ class Config:
     # With aperiodicity_bands: the aperiodic noise is amplitude-modulated by sqrt(1 + d cos(theta)) where theta is
     # the pulse phase and d in (-0.9, 0.9) is predicted per frame, so breath noise can cluster around glottal closure.
     glottal_noise: bool = False
+    # Glottal-phase mask on the harmonic output (P6, "O3"): order K >= 0 enables it, -1 (legacy) leaves it out. A linear
+    # head (zero init) predicts per frame and per bin of a mask_fft / mask_fft/4 STFT inside mask_band (Hz) the complex
+    # d_k, k = -K..K, of log M(theta) = sum_k d_k e^{ik theta}, theta being the pulse phase at each STFT frame centre.
+    # Bounded smoothly to |M| in (1/2, 2) and |angle M| < pi/2, applied as harmonic + iSTFT((M - 1) STFT(harmonic)),
+    # so the vocoder is exactly unchanged at initialization.
+    harmonic_mask_order: int = -1
+    mask_fft: int = 128
+    mask_band: tuple = (800.0, 4000.0)
     max_tokens: int = 512
     max_frames: int = 3000
     mel_mean: float = -5.0
@@ -142,6 +151,11 @@ class Config:
             raise ValueError("cepstrum orders must be well below half the synthesis FFT size")
         if min(self.encoder_layers, self.prosody_layers, self.acoustic_layers, self.kernel) < 1 or not self.kernel % 2:
             raise ValueError("layer counts must be positive and the kernel odd")
+        if self.harmonic_mask_order >= 0:
+            if self.harmonic_mask_order > 4 or self.mask_fft % 4 or self.hop % (self.mask_fft // 4):
+                raise ValueError("harmonic_mask_order must be in -1..4 and mask_fft / 4 must divide the acoustic hop")
+            if len(self.mask_band) != 2 or not 0 <= self.mask_band[0] < self.mask_band[1] <= self.sample_rate / 2:
+                raise ValueError("mask_band must be (low_hz, high_hz) inside the Nyquist band")
         if self.filter_pad not in (1, 2, 4):
             raise ValueError("filter_pad must be 1, 2 or 4")
         if self.aperiodicity and (len(self.aperiodicity) != len(self.speakers)
@@ -177,6 +191,11 @@ class Config:
             value["aperiodicity_bands"] = list(value["aperiodicity_bands"])
         if not value["glottal_noise"]:
             del value["glottal_noise"]
+        if value["harmonic_mask_order"] < 0:
+            for key in ("harmonic_mask_order", "mask_fft", "mask_band"):
+                del value[key]
+        else:
+            value["mask_band"] = list(value["mask_band"])
         return value
 
     @classmethod
@@ -189,6 +208,8 @@ class Config:
             value["aperiodicity"] = tuple(tuple(float(x) for x in pair) for pair in value["aperiodicity"])
         if "aperiodicity_bands" in value:
             value["aperiodicity_bands"] = tuple(float(x) for x in value["aperiodicity_bands"])
+        if "mask_band" in value:
+            value["mask_band"] = tuple(float(x) for x in value["mask_band"])
         return cls(**value)
 
     @property

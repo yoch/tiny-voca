@@ -310,6 +310,16 @@ class SourceFilter(nn.Module):
             nn.init.zeros_(self.aperiodic.weight)
             nn.init.zeros_(self.aperiodic.bias)
             self.register_buffer("band_weights", band_weights(c), persistent=False)
+        if c.harmonic_mask_order >= 0:
+            step = c.sample_rate / c.mask_fft
+            bins = [b for b in range(c.mask_fft // 2 + 1) if c.mask_band[0] <= b * step <= c.mask_band[1]]
+            self.register_buffer("mask_bins", torch.tensor(bins), persistent=False)
+            self.register_buffer("mask_orders", torch.arange(-c.harmonic_mask_order, c.harmonic_mask_order + 1,
+                                                             dtype=torch.float32), persistent=False)
+            self.register_buffer("mask_window", torch.hann_window(c.mask_fft), persistent=False)
+            self.mask = nn.Linear(fc, 2 * len(bins) * (2 * c.harmonic_mask_order + 1))
+            nn.init.zeros_(self.mask.weight)
+            nn.init.zeros_(self.mask.bias)
 
     @staticmethod
     def _take(values, index):
@@ -337,6 +347,32 @@ class SourceFilter(nn.Module):
         sa = torch.stft(a_pad, n_fft, hop, win_length=fft, window=window, center=True, pad_mode="constant", return_complex=True)
         mixed = (sp * pulse_gain.transpose(1, 2) + sa * noise_gain.transpose(1, 2)) * response.transpose(1, 2)
         return torch.istft(mixed, n_fft, hop, win_length=fft, window=window, center=True, length=p_pad.shape[-1])[:, :pulses.shape[-1]]
+
+    def _glottal_mask(self, harmonic, hidden, theta, lengths):
+        """harmonic + iSTFT((M - 1) STFT(harmonic)); M is held over each model frame's STFT frames, theta is read at
+        the frame centres (clamped to the utterance) so batch padding never changes real audio."""
+        c = self.config
+        fft, hop = c.mask_fft, c.mask_fft // 4
+        steps, frames, samples = c.hop // hop, hidden.shape[1], harmonic.shape[-1]
+        spec = torch.stft(F.pad(harmonic, (0, fft // 2)), fft, hop, win_length=fft, window=self.mask_window,
+                          center=True, pad_mode="constant", return_complex=True)
+        count = spec.shape[-1]                      # steps * frames + 3, as _subframes
+        sub = self._subframes(frames, lengths, steps)
+        coef = self._take(self.mask(hidden), sub // steps)
+        coef = coef.view(*coef.shape[:2], len(self.mask_orders), len(self.mask_bins), 2)
+        centre = torch.arange(count, device=theta.device)[None] * hop
+        centre = torch.minimum(centre, (lengths * c.hop - 1).clamp_min(0)[:, None])
+        basis = torch.polar(torch.ones_like(centre, dtype=theta.dtype)[..., None],
+                            theta.gather(1, centre)[..., None] * self.mask_orders)      # [B, N, orders]
+        log_mask = (torch.complex(coef[..., 0], coef[..., 1]) * basis[..., None]).sum(2)  # [B, N, bins]
+        half = math.log(2.0)
+        excess = torch.polar(torch.exp(half * torch.tanh(log_mask.real / half)),
+                             (math.pi / 2) * torch.tanh(log_mask.imag / (math.pi / 2))) - 1
+        full = torch.zeros_like(spec)
+        full[:, self.mask_bins] = excess.transpose(1, 2)
+        correction = torch.istft(spec * full, fft, hop, win_length=fft, window=self.mask_window, center=True,
+                                 length=samples + fft // 2)[:, :samples]
+        return harmonic + correction
 
     def forward(self, hidden, f0, lengths, noise=None, phase=None, speakers=None):
         c = self.config
@@ -398,6 +434,8 @@ class SourceFilter(nn.Module):
                                              c.synth_fft, c.synth_hop, self.synth_window)
             else:
                 harmonic = self._shape(pulses, harmonic_response, c.synth_fft, c.synth_hop, self.synth_window)
+            if c.harmonic_mask_order >= 0:
+                harmonic = self._glottal_mask(harmonic, hidden, theta, lengths)
             wave = harmonic + self._shape(noise, noise_response, c.noise_fft, c.noise_hop, self.noise_window)
             return wave * audible
 

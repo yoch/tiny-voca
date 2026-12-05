@@ -20,7 +20,7 @@ EXPECTED_VOCODER_CONFIG = (24000, 256, 512, 128, 256, 64, 80, 16, 32, 0.47)
 def verify_vocoder_config(model) -> None:
     """Assert the model uses the fixed FFT sizes/cepstra supported by dsp.c (any filter_pad, fixed aperiodicity)."""
     c = model.config
-    if c.filter_pad not in (1, 2, 4) or c.aperiodicity_bands:
+    if c.filter_pad not in (1, 2, 4) or c.aperiodicity_bands or getattr(c, "harmonic_mask_order", -1) >= 0:
         raise ValueError("dsp.c supports filter_pad 1, 2 or 4 and a fixed aperiodicity table, not learned bands")
     actual = (
         c.sample_rate, c.hop, c.synth_fft, c.synth_hop,

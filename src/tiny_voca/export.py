@@ -353,6 +353,8 @@ def export(model, path, external_noise=False, opset=17, optimized=False, omit_ma
         raise ValueError("the optimized graph needs opset 16 or later (ScatterElements with a reduction)")
     if model.config.aperiodicity_bands:
         raise NotImplementedError("learned aperiodicity bands and glottal noise are not ported to the ONNX synthesis yet")
+    if model.config.harmonic_mask_order >= 0:
+        raise NotImplementedError("the glottal-phase harmonic mask is not ported to the ONNX synthesis yet")
     wrapper = Exportable(model, external_noise, optimized, omit_mask=omit_mask, sp_pause_threshold=sp_pause_threshold).eval()
     inputs = example_inputs()
     names = list(INPUTS)

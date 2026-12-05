@@ -217,4 +217,17 @@ Mini-porte à 128 / 32, deux phrases M1, sur la sortie du réseau calé, mêmes 
   (sans la prouver : ce sont encore des coefficients ajustés sur l'enregistrement).
 
 **Conception retenue.** Tête à la cadence des trames, coefficients complexes par bin avec DC, ordre 2 en θ (l'ordre 0 en
-repli si le budget l'exige), identité à l'initialisation ; GCI fiables requis seulement pour les termes k ≠ 0.
+repli si le budget l'exige), identité à l'initialisation. Correction : le calage sur les GCI est nécessaire à l'entraînement **même à l'ordre 0** :
+un décalage δ de l'oscillateur tourne la constante de chaque bin de ωδ (± π/2 à 2,5 kHz = 0,1 ms), et la perte à 5 ms
+n'a de sens que sur des impulsions calées. `train.py` tire aujourd'hui une phase aléatoire : l'entraînement calé reste
+à écrire (stocker les instants de GCI, pas θ par échantillon).
+
+**Implémentation (5 décembre).** `Config.harmonic_mask_order` (−1 = absent, défaut), `mask_fft` = 128, `mask_band` =
+(800, 4000) → 17 bins ; tête linéaire initialisée à zéro, log M(θ) = Σ d_k e^{ikθ}, bornes lisses (tanh) |M| ∈ (½, 2),
+|∠M| < π/2, forme résiduelle h + iSTFT((M − 1)·STFT(h)). Tests `tests/test_glottal_mask.py` : identité bit à bit à
+l'initialisation, action limitée à la bande, invariance au remplissage, gradient. Vitesse du vocodeur (CPU, 1 fil,
+10 s) : 128 ms sans masque, 164 ms à l'ordre 0, 174 ms à l'ordre 2 ; 6,6 k / 32,8 k paramètres. ONNX, C et JS refusent
+l'option (portage seulement si l'apprenabilité est montrée).
+
+**Porte suivante (avant tout GPU).** Ajustement libre par trame de cette tête dans `step3kit/p6fit.py` (ordres 0 et 2,
+même perte que `al_short`), puis écoute : s'il grésille comme l'étape 3, pas de run L4.

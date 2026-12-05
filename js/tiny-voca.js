@@ -469,6 +469,7 @@ export class TinyVoca {
 // the fixed per-speaker config.aperiodicity table (the aperiodic stream is the noise played backwards).
 export function vocode(c, h, g, f0, frames, noise, voice = 0) {
   if (c.aperiodicity_bands && c.aperiodicity_bands.length) throw new Error("learned aperiodicity bands are not supported");
+  if ((c.harmonic_mask_order ?? -1) >= 0) throw new Error("the glottal-phase harmonic mask is not supported");
   const samples = frames * c.hop, pad = c.filter_pad || 1;
   const hw = c.cep_causal + c.cep_anti + c.hop / c.synth_hop, hSteps = c.hop / c.synth_hop, hSize = c.synth_fft * pad;
   let mix = null;
