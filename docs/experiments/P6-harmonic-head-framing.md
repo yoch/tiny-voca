@@ -187,3 +187,34 @@ sortie de `acoustic_stack` sur-échantillonnée, cos/sin θ et 2θ, log F0), ent
 perte à 5 ms masquée ; implémentation, tests (identité, parité ONNX), budget et RTF sur CPU ; puis Tier 2 F1 + M1 depuis zéro
 jusqu'à 35k sur L4, apparié au premier essai, et écoute « grésille / souffle ».
 
+
+## 10. Proposition O3-Direct et mini-porte (5 décembre)
+
+L'agent externe propose « O3-Direct » : une tête à la cadence des trames (éventuellement un petit MLP 144 → 128 → N) qui
+prédit, par bin de la bande, les coefficients de Fourier en θ du masque, sans terme constant (DC), avec un détecteur de GCI
+type SEDREAMS et un contrôle qualité (≥ 80 % d'intervalles fiables sur M1). Évaluation : la forme du masque est exactement
+celle qui a passé la porte ; l'apprenabilité, elle, n'est pas montrée ; le tableau RTF / paramètres est une estimation.
+
+Mini-porte à 128 / 32, deux phrases M1, sur la sortie du réseau calé, mêmes bornes qu'au § 9 :
+
+| Bras | Contenu | Phrase 1 | Phrase 2 |
+|---|---|---|---|
+| `orig` | enregistrement | non | non |
+| `net_al` | réseau calé, sans masque | oui | oui |
+| `rst128_b` | ordre 2 en θ avec DC (porte du § 9) | non | non |
+| `ord0` | constante par trame, sans θ | un peu | non |
+| `sans_dc` | 1 + termes k ≠ 0 (proposition de l'expert) | **oui** | un peu ? |
+| `reel` | amplitude seule | un peu | un peu |
+| `lofo` | ordre 2 ajusté sur les trames j−1 et j+1 seulement | un peu | non |
+
+(verdict « grésille ? », un auditeur, à l'aveugle ; décodé par script depuis la clé.)
+
+**Lecture.**
+- Le terme DC est **nécessaire** : sans lui, la phrase 1 grésille autant que le réseau. La proposition sans DC est écartée.
+- La dépendance en θ apporte peu : `ord0` est presque propre. L'essentiel est une correction complexe par bin et par trame.
+- La phase compte : `reel` grésille un peu sur les deux phrases.
+- `lofo` presque propre : les coefficients varient lentement d'une trame à l'autre, ce qui plaide pour l'apprenabilité
+  (sans la prouver : ce sont encore des coefficients ajustés sur l'enregistrement).
+
+**Conception retenue.** Tête à la cadence des trames, coefficients complexes par bin avec DC, ordre 2 en θ (l'ordre 0 en
+repli si le budget l'exige), identité à l'initialisation ; GCI fiables requis seulement pour les termes k ≠ 0.
