@@ -166,6 +166,19 @@ def learning_rate(step, base, warmup, half_life, start=0):
     return base * min(1.0, (step - start + 1) / max(warmup, 1)) * 0.5 ** (step / half_life)
 
 
+def gan_ratio_at(recipe, step):
+    """``gan_ratio``, or the piecewise-linear ``gan_ratio_schedule`` [[step, ratio], ...] (held flat outside it)."""
+    points = recipe.get("gan_ratio_schedule")
+    if not points:
+        return recipe["gan_ratio"]
+    if step <= points[0][0]:
+        return points[0][1]
+    for (s0, r0), (s1, r1) in zip(points, points[1:]):
+        if step <= s1:
+            return r0 + (r1 - r0) * (step - s0) / max(s1 - s0, 1)
+    return points[-1][1]
+
+
 def teacher_probability(step, hold, ramp, final):
     """1 while the prosody predictor is still poor, then down to ``final``."""
     return 1.0 if step < hold else max(final, 1.0 - (1.0 - final) * (step - hold) / max(ramp, 1))
@@ -284,7 +297,7 @@ def optimize_step(system, critics, optimizer, critic_optimizer, batch, step, rec
             ramp = min(1.0, (step - recipe["gan_start"] + 1) / max(recipe["gan_ramp"], 1))
             every = int(recipe.get("gan_scale_every", 1))
             if every > 1 and gan_cache is not None and "ratio" in gan_cache and (step - recipe["gan_start"]) % every:
-                scale = torch.tensor(recipe["gan_ratio"] * ramp * gan_cache["ratio"], device=wave.device)
+                scale = torch.tensor(gan_ratio_at(recipe, step) * ramp * gan_cache["ratio"], device=wave.device)
             else:
                 reconstruction_gradient = torch.autograd.grad(auxiliary["reconstruction"], wave, retain_graph=True)[0].gather(1, index)
                 gan_gradient = torch.autograd.grad(gan, wave, retain_graph=True)[0].gather(1, index)
@@ -293,7 +306,7 @@ def optimize_step(system, critics, optimizer, critic_optimizer, batch, step, rec
                 else:   # norms over the whole (all-rank) batch, so every rank uses the same scale
                     squares = sync.sum(torch.stack((reconstruction_gradient.square().sum(), gan_gradient.square().sum())))
                     reconstruction_norm, gan_norm = squares[0].sqrt(), squares[1].sqrt()
-                scale = (recipe["gan_ratio"] * ramp * reconstruction_norm / gan_norm.clamp_min(1e-12))
+                scale = (gan_ratio_at(recipe, step) * ramp * reconstruction_norm / gan_norm.clamp_min(1e-12))
                 if every > 1 and gan_cache is not None:
                     gan_cache["ratio"] = float(reconstruction_norm / gan_norm.clamp_min(1e-12))
             scale = scale.clamp(max=recipe["gan_scale_max"]).detach()
@@ -447,6 +460,9 @@ def main():
                         help="When step < gan_start, consume the same RNG draw as GAN crops() to stay RNG-aligned with GAN arms")
     parser.add_argument("--gan-start", type=int, default=8000)
     parser.add_argument("--gan-ratio", type=float, default=0.7, help="Adversarial gradient as a fraction of the reconstruction gradient at the waveform")
+    parser.add_argument("--gan-ratio-schedule", default="",
+                        help="Piecewise-linear gan ratio STEP:RATIO[,STEP:RATIO...] (flat outside), overriding --gan-ratio, "
+                             "e.g. 115000:0.7,135000:6 raises it progressively after a branch")
     parser.add_argument("--gan-ramp", type=int, default=3000, help="Steps over which the adversarial term fades in while the critics warm up")
     parser.add_argument("--feature-matching", type=float, default=30.0, help="Feature-matching weight inside the adversarial term")
     parser.add_argument("--gan-scale-max", type=float, default=2000.0)
@@ -608,6 +624,11 @@ def main():
         recipe["amp"] = args.amp
     if args.gan_scale_every > 1:
         recipe["gan_scale_every"] = args.gan_scale_every
+    if args.gan_ratio_schedule:   # absent = the constant --gan-ratio, so older recipes are unchanged
+        points = [[int(a), float(b)] for a, b in (item.split(":") for item in args.gan_ratio_schedule.split(","))]
+        if any(b[0] <= a[0] for a, b in zip(points, points[1:])) or min(r for _, r in points) < 0:
+            raise ValueError("--gan-ratio-schedule needs increasing steps and non-negative ratios")
+        recipe["gan_ratio_schedule"] = points
     if extra:   # absent = the default critics, so recipes written before the option still resume
         recipe["extra_critic_resolutions"] = [list(r) for r in extra]
         if args.extra_critics_adversarial_only:
