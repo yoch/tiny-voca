@@ -231,3 +231,26 @@ l'option (portage seulement si l'apprenabilité est montrée).
 
 **Porte suivante (avant tout GPU).** Ajustement libre par trame de cette tête dans `step3kit/p6fit.py` (ordres 0 et 2,
 même perte que `al_short`), puis écoute : s'il grésille comme l'étape 3, pas de run L4.
+
+**Résultat de cette porte (6 décembre).** Ajustement libre par trame de la tête codée (1 500 itérations, perte
+`al_short`, oscillateur calé sur les GCI), deux phrases M1, écoute en bande 1–2,5 kHz, classement à l'aveugle du
+meilleur au moins bon : phrase 1 enregistrement = ordre 2 > ordre 0 > sans masque ; phrase 2 enregistrement > ordre 2 >
+ordre 0 = sans masque. Erreur en fenêtre courte 128/32 : 0,51 / 0,48 sans masque, 0,37 / 0,34 à l'ordre 0, 0,20 / 0,19
+à l'ordre 2 (cette fois, la mesure suit l'oreille). **Porte passée pour l'ordre 2** : la forme codée suffit. Reste à
+montrer qu'un réseau peut prédire ces coefficients à partir de ses états cachés.
+
+## 11. GAN plus fort sur Tier 2 (5–6 décembre)
+
+Idée reprise du modèle anglais `oddadmix/tiny-voca-english` (ratio GAN 0,7 puis 6). Branches depuis l'état complet
+Tier 2 à 90k (critiques et optimiseurs restaurés), une L4. Écoute à l'aveugle, un auditeur :
+
+- ratio 6 contre témoin 0,7, 90k→115k : M1 plus propre 2 fois sur 3 et meilleur que le 90k ; le témoin sonne comme le
+  90k ; léger grésillement nouveau sur une phrase F1 ;
+- montée progressive (0,7→6 de 115k à 135k, depuis le témoin) contre ratio 6 prolongé, à 140k : difficile à
+  départager ; le progressif grésille nettement moins que le témoin 0,7 à 115k.
+
+Validation (mel / STFT / erreur de hauteur en demi-tons) : témoin 115k 0,430 / 1,08 / 1,17 ; ratio 6 115k 0,559 /
+1,25 / 1,26 ; progressif 140k 0,506 / 1,20 / 1,22 ; ratio 6 140k 0,533 / 1,21 / 1,24. WER wav2vec2 (WMT, 120
+textes) : progressif 13,62 %, ratio 6 13,83 %, témoin 14,11 %, Tier 2 90k 14,35 % ; aucun écart significatif.
+Option ajoutée : `--gan-ratio-schedule STEP:RATIO,...` (linéaire par morceaux). Conclusion : un GAN plus fort réduit
+nettement le grésillement de M1 sans coût d'intelligibilité, mais ne le supprime pas.
