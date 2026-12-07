@@ -277,3 +277,19 @@ linéaire gelée n'en capte qu'une petite partie. La porte gelée n'est pas pass
 Script : `scripts/p6_learnability_gate.py` (modes `prep`, `free`, `head` ; s'exécute dans un kit local : modèle,
 lignes M1, traits ; données non publiées). Limites : un entraînement conjoint pourrait adapter
 les commandes ; instants de fermeture fiables sur 40 à 63 % des intervalles seulement.
+
+## 13. Masque appris par le GAN, sans GCI (7 décembre)
+
+Suggestion de l'expert : laisser le GAN piloter le masque, puisque θ est la phase de l'oscillateur lui-même (0 à chaque
+impulsion) et n'a pas besoin des GCI de l'enregistrement. La reprise d'un état complet accepte désormais une tête ou un
+critique ajoutés (`--restore-state-from-init`, moments conservés pour le reste), et la validation enregistre
+`validation_mask_excess` (RMS de |M − 1|). Recette exacte du bras progressif du § 11 (témoin 0,7 à 115k, ratio 0,7 → 6
+de 115k à 135k, jusqu'à 140k), deux bras sur une L4 (6 h 25, 18 unités) : A ajoute un critique 128/32 sans
+appariement de traits ; B ajoute en plus le masque d'ordre 2. Témoin : le bras progressif du § 11.
+
+Le masque est fortement utilisé (|M − 1| 0,76 → 1,09 sur toutes les trames). Validation à 140k (mel / STFT / hauteur en
+demi-tons) : témoin 0,539 / 1,227 / 1,48 ; A 0,531 / 1,211 / 1,47 ; B 0,544 / 1,234 / 1,43. Écoute à l'aveugle, un
+auditeur, trois versions par phrase : M1 phrase 1, masque meilleur mais pas tout à fait propre ; M1 phrase 2, les trois
+mauvaises ; M1 phrase 3, indécis ; F1 phrase 1, égal ; F1 phrase 2, masque très légèrement meilleur. Le critique court
+seul n'est jamais préféré. Lecture : indice faible en faveur du masque, aucun pour le critique court ; pas de nouveau
+défaut sur F1.
