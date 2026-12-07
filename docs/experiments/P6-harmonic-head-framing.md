@@ -254,3 +254,22 @@ Validation (mel / STFT / erreur de hauteur en demi-tons) : témoin 115k 0,430 / 
 textes) : progressif 13,62 %, ratio 6 13,83 %, témoin 14,11 %, Tier 2 90k 14,35 % ; aucun écart significatif.
 Option ajoutée : `--gan-ratio-schedule STEP:RATIO,...` (linéaire par morceaux). Conclusion : un GAN plus fort réduit
 nettement le grésillement de M1 sans coût d'intelligibilité, mais ne le supprime pas.
+
+## 12. Porte d'apprenabilité du masque (6–7 décembre)
+
+Modèle publié gelé, ses propres commandes harmoniques et de bruit, oscillateur calé sur les instants de fermeture
+glottale ; seul le masque d'ordre 2 varie. Une tête linéaire (acoustique → coefficients) est entraînée sur 20 phrases
+M1, puis évaluée sur 2 phrases jamais vues. Perte en fenêtre courte 128/32 (phrase 1 / phrase 2) :
+
+| | phrase 1 | phrase 2 |
+|---|---|---|
+| réseau seul | 0,93 | 0,88 |
+| masque libre par trame (oracle) | 0,65 | 0,61 |
+| tête apprise | 0,87 | 0,82 |
+| rappel : masque libre sur commandes libres (§10) | 0,20 | 0,19 |
+
+Sur les phrases d'entraînement, la tête reste à 0,76–0,80 : elle est trop limitée. Écoute à l'aveugle, un auditeur :
+original > masque libre > tête > réseau seul (phrase 1) ; original > masque libre > réseau seul > tête (phrase 2).
+Conclusion : sur les commandes du réseau, même le meilleur masque ne fait qu'environ 30 % du chemin ; le défaut vient
+surtout des commandes elles-mêmes. La porte gelée n'est pas passée. Limites : un entraînement conjoint pourrait adapter
+les commandes ; instants de fermeture fiables sur 40 à 63 % des intervalles seulement.
