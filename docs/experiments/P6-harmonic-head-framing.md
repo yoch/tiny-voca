@@ -293,3 +293,10 @@ auditeur, trois versions par phrase : M1 phrase 1, masque meilleur mais pas tout
 mauvaises ; M1 phrase 3, indécis ; F1 phrase 1, égal ; F1 phrase 2, masque très légèrement meilleur. Le critique court
 seul n'est jamais préféré. Lecture : indice faible en faveur du masque, aucun pour le critique court ; pas de nouveau
 défaut sur F1.
+
+Confirmation sur 8 phrases M1 nouvelles, masque contre témoin, à l'aveugle par paires : 8 « pareil » (règle fixée avant
+l'écoute : au moins 6 préférences sur 8 pour le masque). Contrôle du lot : le masque est bien chargé et appliqué à
+l'inférence (|M − 1| RMS 1,17, bornes atteintes) ; l'annuler dans le modèle entraîné change la sortie et double la part
+d'énergie 0,8–4 kHz, le reste du réseau compense donc son action ; le spectre moyen des deux modèles est presque le même.
+**Conclusion : piloté par le GAN seul, le masque est utilisé mais ne change rien d'audible au grésillement de M1. Il
+n'est pas porté.** Le léger avantage du § 13 sur une phrase était du bruit.
