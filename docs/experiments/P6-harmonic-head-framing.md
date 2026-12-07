@@ -300,3 +300,21 @@ l'inférence (|M − 1| RMS 1,17, bornes atteintes) ; l'annuler dans le modèle 
 d'énergie 0,8–4 kHz, le reste du réseau compense donc son action ; le spectre moyen des deux modèles est presque le même.
 **Conclusion : piloté par le GAN seul, le masque est utilisé mais ne change rien d'audible au grésillement de M1. Il
 n'est pas porté.** Le léger avantage du § 13 sur une phrase était du bruit.
+
+## 14. Porte d'apprenabilité, seconde version (7 décembre)
+
+Rang 2 de l'expert, critères fixés avant le lancement : GCI par SEDREAMS (résidu LP d'ordre 20), phase continue sans
+sauts, perte courte limitée aux intervalles de GCI fiables, tête Conv1d (k = 3) → 128 → GELU sur [sortie acoustique,
+commandes harmoniques et de bruit, log F0, voisement], 100 phrases M1 d'entraînement, mêmes 2 phrases de test
+(`scripts/p6_learnability_gate2.py`, CPU Colab, 43 min).
+
+- (a) Part d'intervalles voisés fiables ≥ 80 % sur 202 phrases : **79,7 %, échec de peu**. Le seuil sur le pic du
+  résidu a été fixé sur les 22 phrases de la première porte, exclues du lot. Surtout, l'ancien et le nouveau détecteur
+  diffèrent de 39 échantillons en médiane (1,6 ms, un sixième de période de M1) : le calage de phase n'est pas fiable.
+- (b) Part du gain du masque libre captée par la tête ≥ 60 % sur chaque phrase de test : **34 % et 33 %, échec**
+  (tête linéaire de la première porte : ~20 %). Le gain est le même sur les phrases d'entraînement : la tête
+  n'apprend pas plus à partir des états gelés.
+
+**Conclusion : la supervision du masque par les GCI est abandonnée**, comme le prévoyait la règle de l'expert. Avec
+le § 13 (masque piloté par le GAN, sans effet audible), la piste O3-Direct est close. Le gain acquis reste le GAN
+relevé progressivement (§ 11).
