@@ -270,6 +270,7 @@ M1, puis évaluée sur 2 phrases jamais vues. Perte en fenêtre courte 128/32 (p
 
 Sur les phrases d'entraînement, la tête reste à 0,76–0,80 : elle est trop limitée. Écoute à l'aveugle, un auditeur :
 original > masque libre > tête > réseau seul (phrase 1) ; original > masque libre > réseau seul > tête (phrase 2).
+Toutes les versions synthétiques grésillent, masque libre compris ; seul l'original est propre.
 Conclusion : sur les commandes du réseau, même le meilleur masque ne fait qu'environ 30 % du chemin ; le défaut vient
 surtout des commandes elles-mêmes. La porte gelée n'est pas passée. Limites : un entraînement conjoint pourrait adapter
 les commandes ; instants de fermeture fiables sur 40 à 63 % des intervalles seulement.
