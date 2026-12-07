@@ -368,6 +368,7 @@ class SourceFilter(nn.Module):
         half = math.log(2.0)
         excess = torch.polar(torch.exp(half * torch.tanh(log_mask.real / half)),
                              (math.pi / 2) * torch.tanh(log_mask.imag / (math.pi / 2))) - 1
+        self.last_mask_excess = excess.detach()     # |M - 1| of the last call, for monitoring only
         full = torch.zeros_like(spec)
         full[:, self.mask_bins] = excess.transpose(1, 2)
         correction = torch.istft(spec * full, fft, hop, win_length=fft, window=self.mask_window, center=True,

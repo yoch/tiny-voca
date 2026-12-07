@@ -429,6 +429,9 @@ def validate(system, dataset, indices, device, weights=WEIGHTS, batch_size=8):
             _, metrics, _ = system.objective(batch, probability, weights, random_phase=False)
             totals[f"validation_{name}_mel"] += float(metrics["mel"]) * size
             totals[f"validation_{name}_stft"] += float(metrics["stft"]) * size
+            excess = getattr(system.model.vocoder, "last_mask_excess", None)
+            if name == "teacher_forced" and excess is not None:   # RMS |M - 1| of the glottal mask, if present
+                totals["validation_mask_excess"] += float(excess.abs().square().mean().sqrt()) * size
         for key in ("duration", "pause_accuracy", "pause_length_ratio", "pitch_error_semitones", "pitch_spread_ratio",
                     "pitch_shape", "voicing_accuracy", "duration_length_ratio", "duration_length_error"):
             totals["validation_" + key] += float(metrics[key]) * size
@@ -703,11 +706,16 @@ def main():
         if args.restore_state_from_init:
             if state["datasets"] != fingerprints:
                 raise ValueError("--restore-state-from-init requires identical datasets")
-            if loaded["grown"] or loaded["new"] or loaded["dropped"]:
+            # Added modules (a new head, an extra critic) start fresh; everything else must match exactly.
+            loaded_critics = load_compatible(critics, state["critics"])
+            if loaded["grown"] or loaded["dropped"] or loaded_critics["grown"] or loaded_critics["dropped"]:
                 raise ValueError("--restore-state-from-init requires identical model parameter shapes")
-            critics.load_state_dict(state["critics"])
-            optimizer.load_state_dict(state["optimizer"])
-            critic_optimizer.load_state_dict(state["critic_optimizer"])
+            optimizer.load_state_dict(remap_optimizer(state["optimizer"], [n for n, _ in system.named_parameters()],
+                                                      set(loaded["new"])))
+            critic_optimizer.load_state_dict(remap_optimizer(state["critic_optimizer"],
+                                                             [n for n, _ in critics.named_parameters()],
+                                                             set(loaded_critics["new"])))
+            loaded["new_critics"] = loaded_critics["new"]
             if (world > 1) != ("ranks" in state) or (world > 1 and len(state["ranks"]) != world):
                 raise ValueError("--restore-state-from-init requires the checkpoint's world size")
             own = state["ranks"][rank] if world > 1 else state   # each rank takes back its own sampler and RNG
