@@ -535,7 +535,7 @@ class TinyVoca(nn.Module):
         # sp (word boundary) can use a higher threshold to suppress unwanted brief hesitations.
         if sp_pause_threshold != 0.5:
             sp_logit = math.log(sp_pause_threshold / (1.0 - sp_pause_threshold))
-            threshold = torch.where(tokens == SYMBOL_TO_ID["sp"], sp_logit, 0.0)
+            threshold = torch.where(tokens == SYMBOL_TO_ID["<sp>"], sp_logit, 0.0)
         else:
             threshold = 0.0
         present = self.phone_tokens[tokens] | (output[..., 1] > threshold)

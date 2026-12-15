@@ -213,6 +213,21 @@ class Tier2Tests(unittest.TestCase):
             max_diff = float(np.abs(wave_pt.numpy() - wave_ort).max())
             self.assertLess(max_diff, 1e-3, f"ONNX vs PyTorch diff too large: {max_diff}")
 
+    def test_sp_pause_threshold_uses_sp_token(self):
+        from tiny_voca.text import SYMBOL_TO_ID
+        c = tier2_config()
+        m = TinyVoca(c).eval()
+        tokens = torch.tensor([[SYMBOL_TO_ID["<bos>"], 6, SYMBOL_TO_ID["<sp>"], 7, SYMBOL_TO_ID["<eos>"]]])
+        stress = torch.zeros_like(tokens)
+        lengths = torch.tensor([tokens.shape[1]])
+        speakers = torch.tensor([0])
+        with torch.no_grad():
+            hidden, mask = m.encode(tokens, stress, lengths, speakers)
+            d_hi = m.predict_durations(hidden, mask, tokens, speed=1.0, sp_pause_threshold=0.9999)
+            d_lo = m.predict_durations(hidden, mask, tokens, speed=1.0, sp_pause_threshold=0.0001)
+        self.assertEqual(int(d_hi[0, 2]), 0)
+        self.assertGreaterEqual(int(d_lo[0, 2]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
