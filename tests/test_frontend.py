@@ -150,7 +150,7 @@ class FrontEndTests(unittest.TestCase):
             got_seq = tuple(s for s in got.symbols if s in PHONE_SET or s == UNK)
             if any(got_seq == tuple(ref.split()) for ref in case["variants"]):
                 exact += 1
-        self.assertGreaterEqual(exact, 263)
+        self.assertGreaterEqual(exact, 267)
 
     def test_french_ordinals_roman_guards_and_elision_units(self):
         self.assertEqual(
@@ -159,8 +159,16 @@ class FrontEndTests(unittest.TestCase):
         )
         self.assertEqual(
             frontend_rules_fingerprint(),
-            "dfd29983f7c255e96722a1640cf04f0d433be815fb92b1bd82039682d22f18ba",
+            "20077c533d5a6d06028ebfd6592cdaeba905f469e72d8bc108ce2c1da84058c0",
         )
+        # Pure-Python checks for v4 boundary splits and late respellings (run even without eSpeak).
+        self.assertEqual(text._no_liaison_pieces("le 10 avril 2024"), ["le 10", "avril 2024"])
+        self.assertEqual(text._no_liaison_pieces("les 6 ont voté"), ["les 6", "ont voté"])
+        self.assertEqual(text._no_liaison_pieces("les 2 à la fois"), ["les 2", "à la fois"])
+        self.assertEqual(text._no_liaison_pieces("2 enfants et 10 euros"), ["2 enfants", "et 10 euros"])
+        self.assertEqual(text._no_liaison_pieces("l'homme négligent"), ["l'homme négligeant"])
+        self.assertEqual(text._no_liaison_pieces("un homme négligent"), ["un homme négligeant"])
+        self.assertEqual(text._no_liaison_pieces("je n'aurais eu aucun doute"), ["je n'aurais", "eu aucun doute"])
         self.assertEqual(text._ordinal_fr(1), "premier")
         self.assertEqual(text._ordinal_fr(3), "troisième")
         self.assertEqual(text._ordinal_fr(23), "vingt-troisième")

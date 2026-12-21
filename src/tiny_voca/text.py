@@ -29,7 +29,7 @@ import unicodedata
 FRONTEND_VERSION = 4
 # Bump whenever normalization, expansion, liaison/elision or post-eSpeak rules change
 # without altering the 54-symbol inventory / fallback vocabulary.
-FRONTEND_RULES_VERSION = 3
+FRONTEND_RULES_VERSION = 4
 ESPEAK_VOICE = "fr"
 SEPARATOR = "_"
 FRONTENDS = ("espeak",)
@@ -222,14 +222,77 @@ _ADVERBS_MENT = frozenset((
     "vraiment", "joliment", "gaiment", "absolument", "résolument", "éperdument", "assidûment", "dûment", "goulûment",
     "poliment", "infiniment", "hardiment", "gentiment", "précisément", "notamment", "évidemment", "récemment"))
 _NO_LIAISON_START = frozenset("aeiouyàâäéèêëîïôöùûüœæh")
+# Strict written-vowel onset (excluding h and y) for pre-vocalic schwa elision on "presque"/"quelque",
+# so aspirated-h words ("presque hors", "presque honteux") keep their schwa.
+_PREVOCALIC_SCHWA_START = "aeiouàâäéèêëîïôöùûüœæAEIOUÀÂÄÉÈÊËÎÏÔÖÙÛÜŒÆ"
 # Never a liaison after these words: "puis" (Qwen 35/37 and both Gemini voices without), "mais" (Gemini without before
-# pronouns, Qwen 9/10 without before prepositions), "êtes" (correct but stilted; Gemini without).
-_NO_LIAISON_AFTER = frozenset(("puis", "mais", "êtes"))
+# pronouns, Qwen 9/10 without before prepositions), "êtes" (correct but stilted; Gemini without), "hors" (except "hors œuvre").
+_NO_LIAISON_AFTER = frozenset(("puis", "mais", "êtes", "hors"))
 # A third-person plural verb in -ent (eSpeak reads the word alone without a final nasal vowel: "forment" [fɔʁm]) takes
 # no liaison ("forment une"), and neither does an -s/-x noun before it ("ses parents habitent").
 _NASAL_VOWELS = frozenset(("ɑ̃", "ɛ̃", "ɔ̃", "œ̃"))
 _VERB_ENT_RULE = "verb in -ent read without final nasal: no liaison after it, nor from an -s/-x noun before it (also ont, auront, iront)"
 _VERB_FORMS_VOWEL = frozenset(("ont", "auront", "iront"))
+# Pronominal numerals (deux, trois, six, dix, vingt, vingt-deux, vingt-trois, vingt-six, in word or digit form)
+# keep mandatory liaison before nouns/adjectives ("deux amis", "6 euros", "10 ans", "les deux autres"),
+# but never before conjugated verbs, prepositions ("des deux a", "les 6 ont", "les 2 à la fois",
+# "un ou 2 en plus"), or month names in dates ("le dix avril", "le 10/04/2024", "le 20 avril").
+_NUMERAL_DIGIT_ALIASES = {
+    "2": "deux", "3": "trois", "6": "six", "10": "dix",
+    "20": "vingt", "22": "vingt-deux", "23": "vingt-trois", "26": "vingt-six",
+}
+_NUMERALS_CONTEXTUAL = frozenset(_NUMERAL_DIGIT_ALIASES.values())
+_NUMERAL_PRONOMINAL_PREV = frozenset(("les", "des", "ces", "tous", "tou", "nous", "vous"))
+_NUMERAL_VERB_FOLLOWERS = frozenset((
+    "a", "est", "ont", "avaient", "étaient", "auront", "iraient", "iront",
+    "arrivent", "aiment", "attendent", "écoutent", "entrent", "essaient", "ouvrent", "utilisent",
+))
+_NUMERAL_PREP_FOLLOWERS = frozenset((
+    "à", "au", "aux", "avec", "après", "avant", "entre", "envers", "ici", "ainsi", "aussi", "encore",
+))
+_NUMERAL_EN_NEXT = frozenset(("plus", "plusse", "moins"))
+_DATE_VOWEL_MONTHS = frozenset(("avril", "août", "octobre"))
+# Singular invariable nouns in -s never liaise in French ("le repas est", "un pays immense", "un cas urgent"),
+# unlike pre-nominal adjectives ("un gros arbre", "un mauvais exemple", "un faux ami", "un vieux ami").
+_SINGULAR_NOUN_DETERMINERS = frozenset((
+    "le", "un", "ce", "du", "au", "mon", "ton", "son", "notre", "votre", "leur", "quel", "chaque",
+))
+_SINGULAR_FINAL_SX_NOUNS = frozenset((
+    "repas", "pays", "cas", "mois", "bras", "bois", "discours", "secours", "poids",
+    "cours", "concours", "parcours", "recours", "velours", "palais", "relais", "marais",
+    "harnais", "matelas", "embarras", "fracas", "puits", "paradis", "permis", "compromis",
+    "logis", "marquis", "maquis", "croquis", "vernis", "repos", "propos", "chaos",
+    "refus", "abus", "talus", "surplus", "obus",
+))
+# Case-sensitive proper nouns ending in silent -s/-x that must never liaise before a vowel/verb
+# ("Sarah Roux a", "Lucas est", "Lucas Dubois a", "à Angers aujourd'hui").
+_NO_LIAISON_PROPER_NAMES = frozenset((
+    "Lucas", "Dubois", "Angers", "Roux", "Thomas", "Nicolas", "Mathias", "Matthias",
+    "Alexis", "Denis", "Boris", "Louis", "François", "Charles", "Jacques", "Georges",
+    "Yves", "Jules", "Gilles", "Hugues", "Lacroix", "Deschamps", "Dupuis",
+    "Cannes", "Nantes", "Rennes", "Tours", "Poitiers", "Nevers", "Béziers",
+    "Cahors", "Châlons", "Calais", "Arras", "Beauvais", "Blois", "Chartres", "Limoges", "Bourges", "Nîmes",
+))
+# Ordinary lexical verbs in -ait/-erait that eSpeak over-liaises with /t/ before prepositions/indefinites
+# ("fermait à", "mourait à", "apparaissait au-dessus", "modifiait à", "espérait une").
+# Auxiliaries/copulas ("était", "c'était", "avait", "serait", "aurait") are deliberately excluded.
+_VERB_CLITIC_PREFIX_RE = re.compile(r"^(?:[jdlmnst]|qu)'(.+)$")
+_NO_LIAISON_ORDINARY_VERBS = frozenset((
+    "fermait", "mourait", "apparaissait", "modifiait", "espérait", "enfuyait", "emporterait",
+    "semblait", "restait", "trouvait", "donnait", "passait", "parlait", "portait", "regardait",
+    "marchait", "montait", "tombait", "venait", "tenait", "prenait", "mettait", "faisait",
+    "disait", "voulait", "pouvait", "devait", "savait", "voyait", "croyait", "pensait",
+    "cherchait", "attendait", "entendait", "répondait", "descendait", "revenait", "devenait",
+    "finissait", "choisissait", "agissait", "réussissait", "remplissait", "servait", "partait",
+    "sortait", "dormait", "courait", "ouvrait", "offrait", "souffrait", "couvrait", "découvrait",
+    "suivait", "vivait", "écrivait", "lisait", "conduisait", "produisait", "construisait",
+))
+_VERB_BOUNDARY_FOLLOWERS = frozenset((
+    "à", "au", "aux", "au-dessus", "au-dessous", "autour", "auprès", "après", "avant", "avec",
+    "en", "entre", "encore", "ensuite", "enfin", "ici", "un", "une",
+))
+_FIRST_SECOND_NO_LIAISON_FOLLOWERS = frozenset(("eu", "été", "un", "une", "aucun", "aucune", "être"))
+_RESIDENT_VERB_PREV = frozenset(("ils", "elles", "qui", "personnes", "habitants", "familles", "citoyens", "clients"))
 # No liaison from a plural noun/adjective in -s/-x to a following preposition or adverb ("outils lourds avant"):
 # the words before which the piece is split, and the -s/-x words that keep their liaison there.
 _NO_LIAISON_BEFORE = frozenset((
@@ -245,7 +308,7 @@ _LIAISON_KEPT_AFTER = frozenset((
     "suis", "es", "sommes", "sois", "soyons", "soyez", "étions", "étiez", "avons", "avez", "allons", "allez",
     "vais", "vas", "viens", "fais", "mis", "pris"))
 _WORD_SPLIT_RE = re.compile(r"(\s+)")
-# Phonetic respellings applied to each piece just before eSpeak NG (the expanded text keeps its spelling):
+# Phonetic respellings applied to each subpiece just before eSpeak NG (the expanded text keeps its spelling):
 # "germent" is only ever a verb, which eSpeak reads [ʒɛʁmɑ̃] without a subject pronoun; the verb "ferment" [fɛʁm]
 # unless a determiner makes it the noun ("le ferment"); "de plus" closing a phrase is [plys] ("dix minutes de
 # plus", "De plus, ...", pieces end at punctuation), while "de plus en plus" and "non plus" are untouched.
@@ -254,6 +317,30 @@ _FERMENT_RE = re.compile(r"\b(\w+)(\s+)ferment\b", re.IGNORECASE)
 _FERMENT_NOUN_DETERMINERS = frozenset(("le", "un", "ce", "du", "au", "son", "mon", "ton", "leur", "notre", "votre", "quel", "cet"))
 _DE_PLUS_FINAL_RE = re.compile(r"\b(de)\s+plus\s*$", re.IGNORECASE)
 _PHRASE_FINAL_PUNCTUATION = frozenset((",", ".", ";", ":", "!", "?", "…", "—"))   # not quotes or brackets
+# Late phonetic respellings (v4): applied after boundary splitting so expanded text stays orthographically intact.
+_PREVOCALIC_PRESQUE_QUELQUE_RE = re.compile(
+    rf"\b(presqu|quelqu)e(?=\s+[{_PREVOCALIC_SCHWA_START}])",
+    re.IGNORECASE,
+)
+_NEGLIGENT_ADJ_RE = re.compile(
+    r"\b((?:(?:un|cet|ce|mon|son)\s+|l['’])(?:homme|enfant|élève|employé|ouvrier|agent|conducteur|médecin|garçon|personnage)\s+)négligent\b",
+    re.IGNORECASE,
+)
+_RESIDENT_VERB_RE = re.compile(
+    r"\b(ils|elles|qui|les\s+personnes|les\s+habitants|les\s+familles|les\s+citoyens|les\s+clients)(\s+)résident\b",
+    re.IGNORECASE,
+)
+_LATE_LEXICAL_RESPELL = (
+    (re.compile(r"\bsolennels?\b", re.IGNORECASE), "solanèle"),
+    (re.compile(r"\bsolennelles?\b", re.IGNORECASE), "solanèle"),
+    (re.compile(r"\bparkings?\b", re.IGNORECASE), "parkinng"),
+    (re.compile(r"\bmarketings?\b", re.IGNORECASE), "markétinng"),
+    (re.compile(r"\bcampings?\b", re.IGNORECASE), "campinng"),
+    (re.compile(r"\bNew\s+York\b"), "New Yorc"),
+    (re.compile(r"\bwi-?fi\b", re.IGNORECASE), "ouifi"),
+    (re.compile(r"\bm(?:œ|oe)urs\b", re.IGNORECASE), "meursse"),
+    (re.compile(r"\byachts?\b", re.IGNORECASE), "yotte"),
+)
 
 _ESPEAK_LOCK = threading.Lock()
 _ESPEAK_LIB = None
@@ -336,9 +423,20 @@ def frontend_rules_identity():
         "no_liaison_after": sorted(_NO_LIAISON_AFTER),
         "verb_ent_rule": [_VERB_ENT_RULE, sorted(_VERB_FORMS_VOWEL)],
         "phonetic_respell": [_GERMENT_RE.pattern, _FERMENT_RE.pattern, sorted(_FERMENT_NOUN_DETERMINERS),
-                             _DE_PLUS_FINAL_RE.pattern, sorted(_PHRASE_FINAL_PUNCTUATION)],
+                             _DE_PLUS_FINAL_RE.pattern, sorted(_PHRASE_FINAL_PUNCTUATION),
+                             _PREVOCALIC_PRESQUE_QUELQUE_RE.pattern, _NEGLIGENT_ADJ_RE.pattern, _RESIDENT_VERB_RE.pattern,
+                             [(p.pattern, r) for p, r in _LATE_LEXICAL_RESPELL]],
         "no_liaison_before": sorted(_NO_LIAISON_BEFORE),
         "liaison_kept_after": sorted(_LIAISON_KEPT_AFTER),
+        "no_liaison_numerals": [sorted(_NUMERAL_DIGIT_ALIASES.items()), sorted(_NUMERALS_CONTEXTUAL),
+                                sorted(_NUMERAL_PRONOMINAL_PREV), sorted(_NUMERAL_VERB_FOLLOWERS),
+                                sorted(_NUMERAL_PREP_FOLLOWERS), sorted(_NUMERAL_EN_NEXT),
+                                sorted(_DATE_VOWEL_MONTHS)],
+        "no_liaison_singular_nouns": [sorted(_SINGULAR_NOUN_DETERMINERS), sorted(_SINGULAR_FINAL_SX_NOUNS)],
+        "no_liaison_proper_names": sorted(_NO_LIAISON_PROPER_NAMES),
+        "no_liaison_verbs_v4": [_VERB_CLITIC_PREFIX_RE.pattern, sorted(_NO_LIAISON_ORDINARY_VERBS),
+                                sorted(_VERB_BOUNDARY_FOLLOWERS), sorted(_FIRST_SECOND_NO_LIAISON_FOLLOWERS),
+                                sorted(_RESIDENT_VERB_PREV)],
     }
 
 
@@ -704,7 +802,13 @@ def _espeak_subpiece(sub):
 
 def _phonetic_respell(piece):
     piece = _GERMENT_RE.sub("germe", piece)
-    return _FERMENT_RE.sub(lambda m: m[0] if m[1].lower() in _FERMENT_NOUN_DETERMINERS else f"{m[1]}{m[2]}ferme", piece)
+    piece = _FERMENT_RE.sub(lambda m: m[0] if m[1].lower() in _FERMENT_NOUN_DETERMINERS else f"{m[1]}{m[2]}ferme", piece)
+    piece = _PREVOCALIC_PRESQUE_QUELQUE_RE.sub(r"\1", piece)
+    piece = _NEGLIGENT_ADJ_RE.sub(r"\1négligeant", piece)
+    piece = _RESIDENT_VERB_RE.sub(r"\1\2réside", piece)
+    for pat, repl in _LATE_LEXICAL_RESPELL:
+        piece = pat.sub(repl, piece)
+    return piece
 
 
 @functools.lru_cache(maxsize=65536)
@@ -719,27 +823,83 @@ def _is_verb_ent(word):
     return bool(last) and last[-1] not in _NASAL_VOWELS
 
 
+def _no_liaison_after_numeral(prev_tok, left, right, next_tok):
+    key = left.lstrip("0") or left if left.isdigit() else left
+    norm_left = _NUMERAL_DIGIT_ALIASES.get(key, key)
+    if norm_left not in _NUMERALS_CONTEXTUAL or right[:1] not in _NO_LIAISON_START:
+        return False
+    if right in _NUMERAL_VERB_FOLLOWERS or right in _NUMERAL_PREP_FOLLOWERS:
+        return True
+    if right == "en" and (prev_tok in _NUMERAL_PRONOMINAL_PREV or next_tok in _NUMERAL_EN_NEXT):
+        return True
+    if prev_tok in _NUMERAL_PRONOMINAL_PREV and _is_verb_ent(right):
+        return True
+    if right in _DATE_VOWEL_MONTHS:
+        return True
+    return False
+
+
+def _no_liaison_after_singular_noun(prev_tok, left, right):
+    return (left in _SINGULAR_FINAL_SX_NOUNS and prev_tok in _SINGULAR_NOUN_DETERMINERS
+            and right[:1] in _NO_LIAISON_START)
+
+
+def _no_liaison_after_proper_name(raw_left, right):
+    return raw_left in _NO_LIAISON_PROPER_NAMES and right[:1] in _NO_LIAISON_START
+
+
+def _no_liaison_after_verb_v4(prev_tok, left, right):
+    if right[:1] not in _NO_LIAISON_START:
+        return False
+    m_clit = _VERB_CLITIC_PREFIX_RE.match(left)
+    stem = m_clit.group(1) if m_clit else left
+    if stem in _NO_LIAISON_ORDINARY_VERBS and right in _VERB_BOUNDARY_FOLLOWERS:
+        return True
+    if left in ("j'aurais", "j'avais") and right in _FIRST_SECOND_NO_LIAISON_FOLLOWERS:
+        return True
+    if prev_tok in ("je", "tu") and left in ("aurais", "avais", "n'aurais", "n'avais") and right in _FIRST_SECOND_NO_LIAISON_FOLLOWERS:
+        return True
+    if prev_tok == "tu" and left in ("as", "n'as") and (right in _FIRST_SECOND_NO_LIAISON_FOLLOWERS or right.endswith(("é", "ée", "és", "ées"))):
+        return True
+    if left == "pouvais" and prev_tok in ("je", "tu") and right == "être":
+        return True
+    if left == "vois" and prev_tok in ("je", "tu", "te", "me", "le", "la", "les", "vous", "nous") and right[:1] in _NO_LIAISON_START:
+        return True
+    if left == "résident" and prev_tok in _RESIDENT_VERB_PREV:
+        return True
+    return False
+
+
 def _no_liaison_pieces(piece):
-    """Split a text piece where no liaison may be made, so eSpeak NG phonemizes each side separately."""
-    piece = _phonetic_respell(piece)
+    """Split a text piece where no liaison may be made, so eSpeak NG phonemizes each side separately.
+
+    Boundary decisions run on the original expanded spellings BEFORE late phonetic respellings.
+    """
     out = []
     for sub in _NO_LIAISON_SPLIT_RE.split(piece):
         tokens = _WORD_SPLIT_RE.split(sub)
         start = 0
         for i in range(2, len(tokens), 2):
-            left, right = tokens[i - 2].lower(), tokens[i].lower()
+            raw_left = tokens[i - 2]
+            left, right = raw_left.lower(), tokens[i].lower()
+            prev_tok = tokens[i - 4].lower() if i >= 4 else ""
+            next_tok = tokens[i + 2].lower() if i + 2 < len(tokens) else ""
             plural = (right in _NO_LIAISON_BEFORE and len(left) >= 3 and left[-1] in "sx" and left.isalpha()
                       and left not in _LIAISON_KEPT_AFTER)
             adverb = (right[:1] in _NO_LIAISON_START and left.isalpha()
                       and (left in _ADVERBS_MENT or (len(left) > 6 and _ADVERB_MENT_RE.search(left))))
-            conjunction = left in _NO_LIAISON_AFTER and right[:1] in _NO_LIAISON_START
+            conjunction = left in _NO_LIAISON_AFTER and right[:1] in _NO_LIAISON_START and not (left == "hors" and right == "œuvre")
             verb = (right[:1] in _NO_LIAISON_START and _is_verb_ent(left)) or (
                 len(left) >= 3 and left[-1] in "sx" and left.isalpha() and left not in _LIAISON_KEPT_AFTER
                 and right[:1] in _NO_LIAISON_START and (right in _VERB_FORMS_VOWEL or _is_verb_ent(right)))
-            if plural or adverb or conjunction or verb:
-                out.append("".join(tokens[start:i - 1]))
+            numeral = _no_liaison_after_numeral(prev_tok, left, right, next_tok)
+            singular_noun = _no_liaison_after_singular_noun(prev_tok, left, right)
+            proper_name = _no_liaison_after_proper_name(raw_left, right)
+            verb_v4 = _no_liaison_after_verb_v4(prev_tok, left, right)
+            if plural or adverb or conjunction or verb or numeral or singular_noun or proper_name or verb_v4:
+                out.append(_phonetic_respell("".join(tokens[start:i - 1])))
                 start = i
-        out.append("".join(tokens[start:]))
+        out.append(_phonetic_respell("".join(tokens[start:])))
     return out
 
 
