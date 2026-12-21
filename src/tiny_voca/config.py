@@ -97,6 +97,17 @@ class Config:
     harmonic_mask_order: int = -1
     mask_fft: int = 128
     mask_band: tuple = (800.0, 4000.0)
+    # V2-D dynamic mixed-phase linear-convolution FIR harmonic filter (0 = legacy cepstral harmonic branch).
+    # When > 0 (e.g. 257 taps, 96 anticausal = -4.0..+6.67 ms at 24 kHz), replaces the harmonic cepstrum with
+    # directly predicted real FIR taps linearly convolved with pulse_train via 50%-overlap Hann blocks.
+    harmonic_fir_taps: int = 0
+    harmonic_fir_anti: int = 96
+    # V2-E / V2-F spectral-domain linear-convolution harmonic modes ("cepstral" = legacy default):
+    # - "cepstral_phase": cepstral magnitude + independent learned mixed phase on D=synth_fft grid, exact 385/512 OLA.
+    # - "pulse_vocos": direct log-magnitude + phase + 2.67 ms subframe residuals on vocos_band, exact 385/512 OLA.
+    harmonic_mode: str = "cepstral"
+    harmonic_conv_fft: int = 0
+    vocos_band: tuple[int, int] = (8, 42)
     max_tokens: int = 512
     max_frames: int = 3000
     mel_mean: float = -5.0
@@ -124,6 +135,16 @@ class Config:
     @property
     def effective_acoustic_blocks(self):
         return self.acoustic_blocks or ("attn",) * self.acoustic_layers
+
+    @property
+    def is_spectral_fir(self):
+        return self.harmonic_mode in ("cepstral_phase", "pulse_vocos", "cepstral_phase_subband")
+
+    @property
+    def effective_harmonic_conv_fft(self):
+        if self.is_spectral_fir:
+            return self.harmonic_conv_fft or 2 * self.synth_fft
+        return self.synth_fft * self.filter_pad
 
     def __post_init__(self):
         from .text import SYMBOLS
@@ -166,6 +187,45 @@ class Config:
             raise ValueError("aperiodicity_bands needs increasing centers >= 0 and the aperiodicity table it modulates")
         if self.glottal_noise and not bands:
             raise ValueError("glottal_noise needs aperiodicity_bands")
+        if self.harmonic_fir_taps < 0:
+            raise ValueError("harmonic_fir_taps must be non-negative")
+        if self.harmonic_mode not in ("cepstral", "cepstral_phase", "pulse_vocos", "cepstral_phase_subband"):
+            raise ValueError("harmonic_mode must be 'cepstral', 'cepstral_phase', 'pulse_vocos', or 'cepstral_phase_subband'")
+        if self.harmonic_conv_fft < 0:
+            raise ValueError("harmonic_conv_fft must be non-negative")
+        if self.harmonic_mode == "cepstral" and self.harmonic_conv_fft != 0:
+            raise ValueError("harmonic_conv_fft is only used with harmonic_mode != 'cepstral'")
+        if self.harmonic_fir_taps > 0:
+            if self.harmonic_mode != "cepstral":
+                raise ValueError("harmonic_fir_taps cannot be combined with harmonic_mode != 'cepstral'")
+            if not 0 <= self.harmonic_fir_anti < self.harmonic_fir_taps:
+                raise ValueError("harmonic_fir_anti must satisfy 0 <= harmonic_fir_anti < harmonic_fir_taps")
+            if 2 * self.synth_hop + self.harmonic_fir_taps - 1 > self.synth_fft * self.filter_pad:
+                raise ValueError("2 * synth_hop + harmonic_fir_taps - 1 must fit inside synth_fft * filter_pad for linear convolution")
+            if self.aperiodicity or self.aperiodicity_bands or self.harmonic_mask_order >= 0:
+                raise ValueError("harmonic_fir_taps cannot be combined with aperiodicity, aperiodicity_bands, or harmonic_mask_order")
+        if self.is_spectral_fir:
+            if self.aperiodicity or self.aperiodicity_bands or self.harmonic_mask_order >= 0:
+                raise ValueError("spectral-FIR harmonic modes cannot be combined with aperiodicity, aperiodicity_bands, or harmonic_mask_order")
+            d = self.synth_fft
+            n = self.effective_harmonic_conv_fft
+            if d < 64 or (d & (d - 1)) != 0 or d % 4 != 0:
+                raise ValueError("spectral-FIR harmonic modes require synth_fft to be a power of 2 >= 64")
+            if n < 2 * d or (n & (n - 1)) != 0:
+                raise ValueError("harmonic_conv_fft must be a power of 2 >= 2 * synth_fft")
+            fir_len = 3 * d // 2 + 1
+            if 2 * self.synth_hop + fir_len - 1 > n:
+                raise ValueError("2 * synth_hop + (3 * synth_fft // 2 + 1) - 1 must fit inside harmonic_conv_fft")
+            if self.harmonic_mode in ("cepstral_phase", "cepstral_phase_subband") and self.cep_causal < 2:
+                raise ValueError("cepstral_phase modes require cep_causal >= 2")
+            if self.harmonic_mode in ("pulse_vocos", "cepstral_phase_subband"):
+                if len(self.vocos_band) != 2:
+                    raise ValueError("vocos_band must be a (low_bin, high_bin) pair")
+                lo, hi = self.vocos_band
+                if not (isinstance(lo, int) and not isinstance(lo, bool)
+                        and isinstance(hi, int) and not isinstance(hi, bool)
+                        and 1 <= lo and hi <= d // 2 - 1 and hi - lo + 1 >= 5):
+                    raise ValueError("vocos_band must satisfy 1 <= low < high <= synth_fft // 2 - 1 with at least 5 bins")
         if min(self.mel_scale, self.energy_scale) <= 0 or not 0 < self.harmonic_limit < 0.5:
             raise ValueError("invalid normalization scale or harmonic limit")
 
@@ -196,6 +256,17 @@ class Config:
                 del value[key]
         else:
             value["mask_band"] = list(value["mask_band"])
+        if value["harmonic_fir_taps"] == 0:
+            del value["harmonic_fir_taps"]
+            del value["harmonic_fir_anti"]
+        if value["harmonic_mode"] == "cepstral":
+            del value["harmonic_mode"]
+        if value["harmonic_conv_fft"] == 0:
+            del value["harmonic_conv_fft"]
+        if self.harmonic_mode not in ("pulse_vocos", "cepstral_phase_subband"):
+            del value["vocos_band"]
+        else:
+            value["vocos_band"] = list(value["vocos_band"])
         return value
 
     @classmethod
@@ -210,6 +281,11 @@ class Config:
             value["aperiodicity_bands"] = tuple(float(x) for x in value["aperiodicity_bands"])
         if "mask_band" in value:
             value["mask_band"] = tuple(float(x) for x in value["mask_band"])
+        if "vocos_band" in value:
+            band = value["vocos_band"]
+            if any(isinstance(x, bool) or not isinstance(x, int) for x in band):
+                raise ValueError("vocos_band entries must be integers")
+            value["vocos_band"] = tuple(band)
         return cls(**value)
 
     @property

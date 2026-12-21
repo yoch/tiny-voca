@@ -277,6 +277,89 @@ def reversed_rows(noise, lengths):
     return noise.gather(1, (lengths[:, None] - 1 - position).clamp_min(0))
 
 
+def fir_taper(taps):
+    """Smooth raised-cosine taper on the outer taps of a dynamic FIR filter."""
+    taper = torch.ones(taps, dtype=torch.float32)
+    edge = min(16, taps // 8)
+    if edge > 0:
+        ramp = 0.5 * (1.0 - torch.cos(math.pi * (torch.arange(edge, dtype=torch.float32) + 0.5) / edge))
+        taper[:edge] = ramp
+        taper[-edge:] = ramp.flip(0)
+    return taper
+
+
+def complementary_fir_taper(design_fft):
+    """Complementary raised-cosine taper on n = -3D/4..+3D/4 (length 3D/2 + 1) satisfying
+    sum_j w[n + j*D] == 1, so multiplying the periodic iRFFT_D by w preserves the exact
+    complex response at all D design frequencies."""
+    anti = 3 * design_fft // 4
+    qtr = design_fft // 4
+    half = design_fft // 2
+    n = torch.arange(-anti, anti + 1, dtype=torch.float64)
+    abs_n = n.abs()
+    taper = torch.where(abs_n <= qtr, torch.ones_like(n),
+                        0.5 + 0.5 * torch.cos(math.pi * (abs_n - qtr) / half))
+    wrap_idx = torch.remainder(torch.arange(-anti, anti + 1, dtype=torch.long), design_fft)
+    return taper.float(), wrap_idx, anti
+
+
+def response_to_conv_matrix(design_fft, conv_fft):
+    """Precomposed linear map [D, 2 * (conv_fft // 2 + 1)] from real-packed design-grid response
+    [Re(0..D/2), Im(1..D/2-1)] to convolution-grid [Re(0..N/2), Im(0..N/2)] via iRFFT_D -> wrap*taper -> RFFT_N."""
+    bins = design_fft // 2 + 1
+    anti = 3 * design_fft // 4
+    qtr = design_fft // 4
+    half = design_fft // 2
+    n = torch.arange(-anti, anti + 1, dtype=torch.float64)
+    abs_n = n.abs()
+    taper = torch.where(abs_n <= qtr, torch.ones_like(n),
+                        0.5 + 0.5 * torch.cos(math.pi * (abs_n - qtr) / half))
+    wrap_idx = torch.remainder(torch.arange(-anti, anti + 1, dtype=torch.long), design_fft)
+    eye = torch.eye(design_fft, dtype=torch.float64)
+    re = eye[:, :bins]
+    im = torch.zeros(design_fft, bins, dtype=torch.float64)
+    im[:, 1:bins - 1] = eye[:, bins:]
+    q = torch.fft.irfft(torch.complex(re, im), n=design_fft, dim=-1)
+    h = q.index_select(-1, wrap_idx) * taper
+    spec = torch.fft.rfft(h, n=conv_fft, dim=-1)
+    return torch.cat((spec.real, spec.imag), dim=-1).float().contiguous()
+
+
+def cepstral_phase_bases(order, design_fft):
+    """[order, D/2 + 1] cosine/sine bases for V2-E (cepstral magnitude + independent phase)."""
+    q = torch.arange(1, order + 1, dtype=torch.float64)[:, None]
+    k = torch.arange(design_fft // 2 + 1, dtype=torch.float64)[None, :]
+    ang = 2.0 * math.pi * q * k / design_fft
+    l_q = 1.0 / (1.0 + q / 4.0)
+    r_q = 1.0 / (1.0 + q / 16.0)
+    cos_b = (l_q * torch.cos(ang)).float()
+    sin_min_b = (-l_q * torch.sin(ang)).float()
+    sin_free_b = (r_q * torch.sin(ang)).float()
+    sin_min_b[:, 0] = 0.0
+    sin_min_b[:, -1] = 0.0
+    sin_free_b[:, 0] = 0.0
+    sin_free_b[:, -1] = 0.0
+    return cos_b.contiguous(), sin_min_b.contiguous(), sin_free_b.contiguous()
+
+
+def vocos_band_mask(lo, hi):
+    """Band mask on bins [lo..hi] inclusive: 1 on interior, two-bin raised-cosine transition on each edge."""
+    k = hi - lo + 1
+    mask = torch.ones(k, dtype=torch.float64)
+    ramp = 0.5 * (1.0 - torch.cos(math.pi * (torch.arange(2, dtype=torch.float64) + 1.0) / 3.0))
+    mask[:2] = ramp
+    mask[-2:] = ramp.flip(0)
+    return mask.float().contiguous()
+
+
+def hermitian_rms_weights(design_fft):
+    """Parseval bin weights summing to 1 over an rfft grid of size D."""
+    w = torch.full((design_fft // 2 + 1,), 2.0 / design_fft, dtype=torch.float64)
+    w[0] = 1.0 / design_fft
+    w[-1] = 1.0 / design_fft
+    return w.float().contiguous()
+
+
 class SourceFilter(nn.Module):
     """Harmonic-plus-noise synthesis controlled per frame by two linear heads."""
 
@@ -285,12 +368,62 @@ class SourceFilter(nn.Module):
         self.config = c
         fc = c.effective_frame_channels
         self.harmonic_steps, self.noise_steps = c.hop // c.synth_hop, c.hop // c.noise_hop
-        self.harmonic = nn.Linear(fc, c.cep_causal + c.cep_anti + self.harmonic_steps)
+        if c.harmonic_fir_taps > 0:
+            self.harmonic = nn.Linear(fc, c.harmonic_fir_taps)
+            nn.init.zeros_(self.harmonic.weight)
+            nn.init.zeros_(self.harmonic.bias)
+            taper = fir_taper(c.harmonic_fir_taps)
+            # Compensate for edge taper so fresh init matches cepstral exp(-1.5 * lifter[0]=2) = exp(-3) for any anti-causal index.
+            self.harmonic.bias.data[c.harmonic_fir_anti] = math.exp(-3.0) / float(taper[c.harmonic_fir_anti])
+            self.register_buffer("fir_taper", taper, persistent=False)
+            self.register_buffer("fir_window", torch.hann_window(2 * c.synth_hop, periodic=True), persistent=False)
+        elif c.harmonic_mode in ("cepstral_phase", "cepstral_phase_subband"):
+            order = c.cep_causal - 1
+            extra = 0
+            if c.harmonic_mode == "cepstral_phase_subband":
+                lo, hi = c.vocos_band
+                band_k = hi - lo + 1
+                extra = 2 * self.harmonic_steps * band_k
+                self.register_buffer("v2_band_mask", vocos_band_mask(lo, hi), persistent=False)
+            # Isolate RNG consumption of zero-initialized harmonic head so head-to-head runs
+            # with different head widths start with identical mel_head and critic weights.
+            with torch.random.fork_rng(devices=[]):
+                self.harmonic = nn.Linear(fc, 2 * order + 1 + self.harmonic_steps + extra)
+            nn.init.zeros_(self.harmonic.weight)
+            nn.init.zeros_(self.harmonic.bias)
+            cos_b, sin_min_b, sin_free_b = cepstral_phase_bases(order, c.synth_fft)
+            self.register_buffer("v2_cos_basis", cos_b, persistent=False)
+            self.register_buffer("v2_sin_min_basis", sin_min_b, persistent=False)
+            self.register_buffer("v2_sin_free_basis", sin_free_b, persistent=False)
+            self.register_buffer("v2_herm_weights", hermitian_rms_weights(c.synth_fft), persistent=False)
+            taper, wrap_idx, _ = complementary_fir_taper(c.synth_fft)
+            self.register_buffer("v2_fir_taper", taper, persistent=False)
+            self.register_buffer("v2_fir_wrap_idx", wrap_idx, persistent=False)
+            self.register_buffer("fir_window", torch.hann_window(2 * c.synth_hop, periodic=True), persistent=False)
+        elif c.harmonic_mode == "pulse_vocos":
+            bins = c.synth_fft // 2 + 1
+            lo, hi = c.vocos_band
+            band_k = hi - lo + 1
+            out_dim = bins + (bins - 2) + 1 + self.harmonic_steps + 2 * self.harmonic_steps * band_k
+            with torch.random.fork_rng(devices=[]):
+                self.harmonic = nn.Linear(fc, out_dim)
+            nn.init.zeros_(self.harmonic.weight)
+            nn.init.zeros_(self.harmonic.bias)
+            self.register_buffer("v2_band_mask", vocos_band_mask(lo, hi), persistent=False)
+            self.register_buffer("v2_herm_weights", hermitian_rms_weights(c.synth_fft), persistent=False)
+            taper, wrap_idx, _ = complementary_fir_taper(c.synth_fft)
+            self.register_buffer("v2_fir_taper", taper, persistent=False)
+            self.register_buffer("v2_fir_wrap_idx", wrap_idx, persistent=False)
+            self.register_buffer("fir_window", torch.hann_window(2 * c.synth_hop, periodic=True), persistent=False)
+        else:
+            self.harmonic = nn.Linear(fc, c.cep_causal + c.cep_anti + self.harmonic_steps)
+            nn.init.zeros_(self.harmonic.weight)
+            nn.init.zeros_(self.harmonic.bias)
+            self.harmonic.bias.data[0] = -1.5
         self.noise = nn.Linear(fc, c.noise_cep + self.noise_steps)
-        for head, level in ((self.harmonic, -1.5), (self.noise, -2.5)):   # start quiet and spectrally flat
-            nn.init.zeros_(head.weight)
-            nn.init.zeros_(head.bias)
-            head.bias.data[0] = level
+        nn.init.zeros_(self.noise.weight)
+        nn.init.zeros_(self.noise.bias)
+        self.noise.bias.data[0] = -2.5
 
         def lifter(size, first):
             scale = 1.0 / (1.0 + torch.arange(first, first + size, dtype=torch.float32) / 4)
@@ -375,6 +508,109 @@ class SourceFilter(nn.Module):
                                  length=samples + fft // 2)[:, :samples]
         return harmonic + correction
 
+    def _shape_fir(self, pulses, h_spec_sub, aperiodic=None, pulse_gain=None, noise_gain=None):
+        """Exact linear-convolution overlap-add of pulses with dynamic mixed-phase FIR spectra."""
+        c = self.config
+        n_fft, sub_hop, win = c.synth_fft * c.filter_pad, c.synth_hop, 2 * c.synth_hop
+        p_pad = F.pad(pulses, (sub_hop, sub_hop))
+        sp = torch.fft.rfft(p_pad.unfold(1, win, sub_hop) * self.fir_window, n=n_fft, dim=-1)
+        if aperiodic is not None:
+            a_pad = F.pad(aperiodic, (sub_hop, sub_hop))
+            sa = torch.fft.rfft(a_pad.unfold(1, win, sub_hop) * self.fir_window, n=n_fft, dim=-1)
+            sp = sp * pulse_gain + sa * noise_gain
+        y_frames = torch.fft.irfft(sp * h_spec_sub, n=n_fft, dim=-1)
+        out_len = sub_hop * (y_frames.shape[1] - 1) + n_fft
+        buf = F.fold(y_frames.transpose(1, 2), output_size=(1, out_len), kernel_size=(1, n_fft), stride=(1, sub_hop))[:, 0, 0]
+        crop = sub_hop + c.harmonic_fir_anti
+        return buf[:, crop:crop + pulses.shape[-1]]
+
+    def _shape_spectral_fir(self, pulses, h_spec_sub):
+        """Exact linear-convolution OLA for V2-E / V2-F: 128-pt Hann blocks x 385-pt FIR in 512-pt FFT."""
+        c = self.config
+        n_fft, sub_hop, win = c.effective_harmonic_conv_fft, c.synth_hop, 2 * c.synth_hop
+        anti = 3 * c.synth_fft // 4
+        p_pad = F.pad(pulses, (sub_hop, sub_hop))
+        sp = torch.fft.rfft(p_pad.unfold(1, win, sub_hop) * self.fir_window, n=n_fft, dim=-1)
+        y_frames = torch.fft.irfft(sp * h_spec_sub, n=n_fft, dim=-1)
+        out_len = sub_hop * (y_frames.shape[1] - 1) + n_fft
+        buf = F.fold(y_frames.transpose(1, 2), output_size=(1, out_len), kernel_size=(1, n_fft), stride=(1, sub_hop))[:, 0, 0]
+        crop = sub_hop + anti
+        return buf[:, crop:crop + pulses.shape[-1]]
+
+    def _spectral_fir_response(self, h, lengths):
+        """Decode V2-E (cepstral_phase) or V2-F (pulse_vocos) head outputs to convolution-grid spectra."""
+        c = self.config
+        bsz, frames = h.shape[0], h.shape[1]
+        steps = self.harmonic_steps
+        last = (lengths - 1).clamp_min(0)[:, None]
+        sub = torch.minimum(
+            torch.arange(steps * frames + 1, device=lengths.device)[None].expand(bsz, -1),
+            (steps * lengths - 1).clamp_min(0)[:, None],
+        )
+        here = sub // steps
+        following = torch.minimum(here + 1, last)
+        alpha = ((sub % steps).to(h.dtype) / steps)[..., None]
+
+        def interp(x):
+            return (1.0 - alpha) * self._take(x, here) + alpha * self._take(x, following)
+
+        if c.harmonic_mode in ("cepstral_phase", "cepstral_phase_subband"):
+            order = c.cep_causal - 1
+            b_end = 2 * order + 1 + steps
+            c_coef = h[..., :order]
+            d_coef = h[..., order:2 * order]
+            a_frame = h[..., 2 * order:2 * order + 1]
+            b_sub = h[..., 2 * order + 1:b_end].flatten(1).gather(1, sub)
+            m_s = interp(c_coef @ self.v2_cos_basis)
+            phi_min = interp(c_coef @ self.v2_sin_min_basis)
+            phi_free = interp(d_coef @ self.v2_sin_free_basis)
+            if c.harmonic_mode == "cepstral_phase_subband":
+                lo, hi = c.vocos_band
+                band_k = hi - lo + 1
+                u_end = b_end + steps * band_k
+                u_sub = self._take(h[..., b_end:u_end].reshape(bsz, frames * steps, band_k), sub)
+                v_sub = self._take(h[..., u_end:].reshape(bsz, frames * steps, band_k), sub)
+                delta_m = (math.log(2.0) * self.v2_band_mask) * torch.tanh(u_sub)
+                delta_p = (0.5 * self.v2_band_mask) * torch.tanh(v_sub)
+                m_s = torch.cat((m_s[..., :lo], m_s[..., lo:hi + 1] + delta_m, m_s[..., hi + 1:]), dim=-1)
+                phi_arg = phi_free / math.pi
+                phi_arg = torch.cat((phi_arg[..., :lo], phi_arg[..., lo:hi + 1] + delta_p, phi_arg[..., hi + 1:]), dim=-1)
+                phi_s = phi_min + math.pi * torch.tanh(phi_arg)
+            else:
+                phi_s = phi_min + math.pi * torch.tanh(phi_free / math.pi)
+            a_s = interp(a_frame).squeeze(-1)
+        else:
+            bins = c.synth_fft // 2 + 1
+            lo, hi = c.vocos_band
+            band_k = hi - lo + 1
+            p_end = bins + (bins - 2)
+            b_end = p_end + 1 + steps
+            u_end = b_end + steps * band_k
+            m_base = h[..., :bins]
+            p_base = h[..., bins:p_end]
+            a_frame = h[..., p_end:p_end + 1]
+            b_sub = h[..., p_end + 1:b_end].flatten(1).gather(1, sub)
+            u_sub = self._take(h[..., b_end:u_end].reshape(bsz, frames * steps, band_k), sub)
+            v_sub = self._take(h[..., u_end:].reshape(bsz, frames * steps, band_k), sub)
+            m_s = interp(m_base)
+            p_s = interp(p_base)
+            a_s = interp(a_frame).squeeze(-1)
+            delta_m = (math.log(2.0) * self.v2_band_mask) * torch.tanh(u_sub)
+            delta_p = (0.5 * self.v2_band_mask) * torch.tanh(v_sub)
+            m_s = torch.cat((m_s[..., :lo], m_s[..., lo:hi + 1] + delta_m, m_s[..., hi + 1:]), dim=-1)
+            phi_in = math.pi * torch.tanh(torch.cat((p_s[..., :lo - 1], p_s[..., lo - 1:hi] + delta_p, p_s[..., hi:]), dim=-1))
+            edge0 = phi_in.new_zeros(*phi_in.shape[:-1], 1)
+            phi_s = torch.cat((edge0, phi_in, edge0), dim=-1)
+
+        raw_mag = torch.exp(m_s.clamp(-10.0, 6.0))
+        rms = torch.sqrt((raw_mag.square() * self.v2_herm_weights).sum(dim=-1, keepdim=True).clamp_min(1e-12))
+        unit_mag = raw_mag / rms
+        g_s = (-3.0 + 2.0 * a_s + b_sub).clamp(-16.0, 2.0)
+        h_design = torch.polar(torch.exp(g_s)[..., None] * unit_mag, phi_s)
+        q_s = torch.fft.irfft(h_design, n=c.synth_fft, dim=-1)
+        fir_s = q_s.index_select(-1, self.v2_fir_wrap_idx) * self.v2_fir_taper
+        return torch.fft.rfft(fir_s, n=c.effective_harmonic_conv_fft, dim=-1)
+
     def forward(self, hidden, f0, lengths, noise=None, phase=None, speakers=None):
         c = self.config
         frames = hidden.shape[1]
@@ -383,17 +619,28 @@ class SourceFilter(nn.Module):
             hidden = hidden.float()
             audible = length_mask(lengths * c.hop, samples)
             last = (lengths - 1).clamp_min(0)[:, None]
-            # Harmonic branch: compute cepstrum rfft at frame rate T (2x fewer FFTs), then interpolate log-spectra.
+            # Harmonic branch: compute spectrum at frame rate T (2x fewer FFTs), then interpolate across subframes.
             h = self.harmonic(hidden)
-            split = c.cep_causal + c.cep_anti
-            sub = self._subframes(frames, lengths, self.harmonic_steps)
-            here, following = sub // self.harmonic_steps, torch.minimum((sub + 1) // self.harmonic_steps, last)
-            h_spec = cepstrum_spectrum(h[..., :c.cep_causal] * self.causal_lifter,
-                                       h[..., c.cep_causal:split] * self.anti_lifter,
-                                       c.synth_fft * c.filter_pad)
-            h_spec_sub = 0.5 * (self._take(h_spec, here) + self._take(h_spec, following))
-            h_gain = h[..., split:].flatten(1).gather(1, sub)[..., None]
-            harmonic_response = torch.polar(torch.exp((h_spec_sub.real + h_gain).clamp(-14, 6)), h_spec_sub.imag)
+            if c.harmonic_fir_taps > 0:
+                sub = torch.minimum(
+                    torch.arange(self.harmonic_steps * frames + 1, device=lengths.device)[None].expand(len(lengths), -1),
+                    (self.harmonic_steps * lengths - 1).clamp_min(0)[:, None],
+                )
+                here, following = sub // self.harmonic_steps, torch.minimum((sub + 1) // self.harmonic_steps, last)
+                h_spec = torch.fft.rfft(h * self.fir_taper, n=c.synth_fft * c.filter_pad, dim=-1)
+                harmonic_response = 0.5 * (self._take(h_spec, here) + self._take(h_spec, following))
+            elif c.is_spectral_fir:
+                harmonic_response = self._spectral_fir_response(h, lengths)
+            else:
+                split = c.cep_causal + c.cep_anti
+                sub = self._subframes(frames, lengths, self.harmonic_steps)
+                here, following = sub // self.harmonic_steps, torch.minimum((sub + 1) // self.harmonic_steps, last)
+                h_spec = cepstrum_spectrum(h[..., :c.cep_causal] * self.causal_lifter,
+                                           h[..., c.cep_causal:split] * self.anti_lifter,
+                                           c.synth_fft * c.filter_pad)
+                h_spec_sub = 0.5 * (self._take(h_spec, here) + self._take(h_spec, following))
+                h_gain = h[..., split:].flatten(1).gather(1, sub)[..., None]
+                harmonic_response = torch.polar(torch.exp((h_spec_sub.real + h_gain).clamp(-14, 6)), h_spec_sub.imag)
             # Noise branch: compute cepstrum rfft at frame rate T (4x fewer FFTs), then add per-subframe gain.
             n = self.noise(hidden)
             sub = self._subframes(frames, lengths, self.noise_steps)
@@ -415,24 +662,31 @@ class SourceFilter(nn.Module):
                 share = self.aperiodicity[speakers][:, None, :]
                 pulse_gain, noise_gain = (1 - share).sqrt(), share.sqrt()
                 aperiodic = reversed_rows(noise, lengths * c.hop) * audible
-                if c.aperiodicity_bands:
-                    bands = len(c.aperiodicity_bands)
-                    a = self.aperiodic(hidden)
-                    # Same sub-frame interpolation as the harmonic envelope, then bands -> bins.
-                    sub = self._subframes(frames, lengths, self.harmonic_steps)
-                    here, following = sub // self.harmonic_steps, torch.minimum((sub + 1) // self.harmonic_steps, last)
-                    logits = 0.5 * (self._take(a[..., :bands], here) + self._take(a[..., :bands], following))
-                    # sqrt(table) * sqrt(factor): no sqrt of the learned product, whose gradient is infinite at share 0.
-                    noise_gain = (noise_gain * ((2 * torch.sigmoid(logits)) @ self.band_weights).sqrt()).clamp(max=1.0)
-                    pulse_gain = (1 - noise_gain.square()).clamp_min(1e-8).sqrt()
-                    if c.glottal_noise:
-                        # Hold the last real frame through padding (as for f0) before interpolating to samples.
-                        held = a[..., bands].gather(1, torch.minimum(torch.arange(frames, device=a.device)[None], last))
-                        depth = 0.9 * torch.tanh(F.interpolate(held[:, None], size=samples, mode="linear", align_corners=False)[:, 0])
-                        aperiodic = aperiodic * (1 + depth * torch.cos(theta)).sqrt()
-                # Mixed excitation fused before a single iSTFT.
-                harmonic = self._shape_mixed(pulses, aperiodic, pulse_gain, noise_gain, harmonic_response,
-                                             c.synth_fft, c.synth_hop, self.synth_window)
+                if c.harmonic_fir_taps > 0:
+                    harmonic = self._shape_fir(pulses, harmonic_response, aperiodic, pulse_gain, noise_gain)
+                else:
+                    if c.aperiodicity_bands:
+                        bands = len(c.aperiodicity_bands)
+                        a = self.aperiodic(hidden)
+                        # Same sub-frame interpolation as the harmonic envelope, then bands -> bins.
+                        sub = self._subframes(frames, lengths, self.harmonic_steps)
+                        here, following = sub // self.harmonic_steps, torch.minimum((sub + 1) // self.harmonic_steps, last)
+                        logits = 0.5 * (self._take(a[..., :bands], here) + self._take(a[..., :bands], following))
+                        # sqrt(table) * sqrt(factor): no sqrt of the learned product, whose gradient is infinite at share 0.
+                        noise_gain = (noise_gain * ((2 * torch.sigmoid(logits)) @ self.band_weights).sqrt()).clamp(max=1.0)
+                        pulse_gain = (1 - noise_gain.square()).clamp_min(1e-8).sqrt()
+                        if c.glottal_noise:
+                            # Hold the last real frame through padding (as for f0) before interpolating to samples.
+                            held = a[..., bands].gather(1, torch.minimum(torch.arange(frames, device=a.device)[None], last))
+                            depth = 0.9 * torch.tanh(F.interpolate(held[:, None], size=samples, mode="linear", align_corners=False)[:, 0])
+                            aperiodic = aperiodic * (1 + depth * torch.cos(theta)).sqrt()
+                    # Mixed excitation fused before a single iSTFT.
+                    harmonic = self._shape_mixed(pulses, aperiodic, pulse_gain, noise_gain, harmonic_response,
+                                                 c.synth_fft, c.synth_hop, self.synth_window)
+            elif c.harmonic_fir_taps > 0:
+                harmonic = self._shape_fir(pulses, harmonic_response)
+            elif c.is_spectral_fir:
+                harmonic = self._shape_spectral_fir(pulses, harmonic_response)
             else:
                 harmonic = self._shape(pulses, harmonic_response, c.synth_fft, c.synth_hop, self.synth_window)
             if c.harmonic_mask_order >= 0:

@@ -22,6 +22,7 @@ from .data import AnnotatedDataset, BucketSampler, collate, release_memory
 from .losses import (
     CRITIC_RESOLUTIONS,
     Discriminators,
+    PeriodDiscriminator,
     SpectralLoss,
     discriminator_loss,
     generator_gan_loss,
@@ -104,7 +105,8 @@ class TrainingSystem(nn.Module):
         mel_head = masked_mean((self.mel_head(acoustic).float() - mel_target).abs().mean(-1), frame_mask)
         phase = 2 * math.pi * torch.rand(len(lengths), device=lengths.device) if random_phase else None
         wave = m.vocoder(acoustic, m.frequency(target[..., 0]), lengths, phase=phase, speakers=batch["speakers"])
-        stft, mel = self.spectral(wave, batch["wave"], lengths * c.hop)
+        with torch.autocast(device_type=wave.device.type, enabled=False):
+            stft, mel = self.spectral(wave.float(), batch["wave"].float(), lengths * c.hop)
         terms = dict(duration=duration, pause=pause, pitch=pitch, pitch_spread=pitch_spread, voicing=voicing, energy=energy,
                      mel_head=mel_head, stft=stft, mel=mel)
         loss = sum(weights[name] * value for name, value in terms.items())
@@ -474,6 +476,8 @@ def main():
                              "(short windows see the energy distribution inside one glottal period)")
     parser.add_argument("--extra-critics-adversarial-only", action="store_true",
                         help="Leave the extra critics out of feature matching (adversarial term only)")
+    parser.add_argument("--no-period-fm", action="store_true",
+                        help="Leave the time-domain PeriodDiscriminators out of feature matching (adversarial term only)")
     parser.add_argument("--crop-samples", type=int, default=8192)
     parser.add_argument("--crops", type=int, default=2, help="Discriminator windows per utterance")
     parser.add_argument("--amp", choices=("none", "bf16"), default="none",
@@ -634,8 +638,12 @@ def main():
         recipe["gan_ratio_schedule"] = points
     if extra:   # absent = the default critics, so recipes written before the option still resume
         recipe["extra_critic_resolutions"] = [list(r) for r in extra]
-        if args.extra_critics_adversarial_only:
-            recipe["matching_critics"] = list(range(len(critics.networks) - len(extra)))
+    if args.no_period_fm or args.extra_critics_adversarial_only:
+        start = sum(isinstance(net, PeriodDiscriminator) for net in critics.networks) if args.no_period_fm else 0
+        end = len(critics.networks) - (len(extra) if args.extra_critics_adversarial_only else 0)
+        if start >= end:
+            parser.error("no critics left for feature matching")
+        recipe["matching_critics"] = list(range(start, end))
     teacher_model = None
     if args.distill_from:
         t_state = torch.load(args.distill_from, map_location=args.device, weights_only=True)
@@ -648,7 +656,9 @@ def main():
         teacher_model.eval()
         teacher_model.requires_grad_(False)
         missing = [s for s in c.speakers if s not in t_cfg.speakers]
-        compared = ("vocab_size", "hop") + (("cep_causal", "cep_anti", "noise_cep", "synth_hop", "noise_hop")
+        compared = ("vocab_size", "hop") + (("cep_causal", "cep_anti", "noise_cep", "synth_hop", "noise_hop",
+                                             "harmonic_fir_taps", "harmonic_fir_anti",
+                                             "harmonic_mode", "harmonic_conv_fft", "vocos_band")
                                             if args.distill_mode == "all" else ())
         mismatch = [k for k in compared if getattr(t_cfg, k) != getattr(c, k)]
         if missing or mismatch:

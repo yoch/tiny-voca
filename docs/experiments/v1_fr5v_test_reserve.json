@@ -1,5 +1,8 @@
 {
- "note": "V1 reserve (2026-11-26): fr5v annotate5v-f test split minus every text hash consulted before (P0/P4/P5 consulted, and the 121 P5-untouched texts consumed by P7 final). Untouched as of freezing. Use once, for the final confirmation of a replacement candidate; afterwards mark it consulted.",
+ "note": "V1 reserve (2026-11-26): fr5v annotate5v-f test split minus every text hash consulted before (P0/P4/P5 consulted, and the 121 P5-untouched texts consumed by P7 final). CONSULTED on 2026-12-15 for Tier 2 5-voice S3 125k vs Tier 1 fr5v_90k, and re-evaluated on 2026-12-21 for V2-F pulse_vocos 115k/125k (0/200 clipping, 6.19% dur_err on 115k).",
+ "consulted": true,
+ "consulted_at": "2026-12-15T20:48:53Z",
+ "consulted_for": "tier2-fr5v-s3-1215 (step 125000) & v2f-fr5v-115k (pulse_vocos) vs published fr5v_90k",
  "source": "kaggle yoch213629/tvfr-annotate5v-f-1123 ann5v/test.jsonl",
  "source_sha256": "b41c8ab87fede19830178011070a2f834cca0c9eee718cbeaa1ed9e53a9b8068",
  "source_rows": 909,

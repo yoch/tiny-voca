@@ -67,6 +67,43 @@ class ShortCriticsTest(unittest.TestCase):
             self.assertIn("recipe", failed.stderr)
             run(["--extra-critics-adversarial-only", "--output", str(root / "bad"), "--steps", "1"], expect=1)
 
+    def test_no_period_fm_selects_only_spectrogram_critics_and_preserves_branch_restore(self):
+        c = small_config()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "config.json").write_text(json.dumps(c.to_dict()))
+            train = write_annotations(root, c, "train")
+            validation = write_annotations(root, c, "validation")
+            base = [sys.executable, "-m", "tiny_voca.train", "--train", str(train), "--validation", str(validation),
+                    "--config", str(root / "config.json"), "--device", "cpu", "--batch-frames", "200", "--max-batch", "2",
+                    "--save-every", "1", "--gan-start", "1", "--warmup", "2", "--teacher-hold", "1", "--teacher-ramp", "1",
+                    "--crop-samples", "4096", "--crops", "1", "--validation-size", "2", "--max-seconds", "300"]
+            env = {**os.environ, "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
+
+            def run(arguments, expect=0):
+                result = subprocess.run(base + arguments, capture_output=True, text=True, env=env, timeout=600)
+                self.assertEqual(result.returncode != 0, expect != 0, result.stdout + result.stderr)
+                return result
+
+            # Baseline run to step 2 (no matching_critics in recipe)
+            run(["--output", str(root / "parent"), "--steps", "2"])
+            parent_state = torch.load(root / "parent/last.pt", weights_only=True)
+            self.assertNotIn("matching_critics", parent_state["recipe"])
+
+            # Paired branch with --no-period-fm + --restore-state-from-init
+            run(["--output", str(root / "r1"), "--steps", "3", "--init-from", str(root / "parent/last.pt"),
+                 "--restore-state-from-init", "--no-period-fm", "--feature-matching", "12.857142857142858"])
+            r1_state = torch.load(root / "r1/last.pt", weights_only=True)
+            self.assertEqual(r1_state["recipe"]["matching_critics"], [5, 6, 7])
+            self.assertAlmostEqual(r1_state["recipe"]["feature_matching"], 12.857142857142858, places=9)
+            self.assertTrue(r1_state["recipe"]["branched_from"]["keep_schedule"])
+
+            # Combining --no-period-fm and --extra-critics-adversarial-only leaves only the 3 base MRD critics
+            run(["--output", str(root / "both"), "--steps", "2", "--extra-critic-resolutions", "128:32",
+                 "--extra-critics-adversarial-only", "--no-period-fm"])
+            both_state = torch.load(root / "both/last.pt", weights_only=True)
+            self.assertEqual(both_state["recipe"]["matching_critics"], [5, 6, 7])
+
 
 if __name__ == "__main__":
     unittest.main()
