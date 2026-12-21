@@ -38,7 +38,7 @@ const infos = [], blobs = [];
 let offset = 0, matrices = 0;
 for (const [name, { shape, type, data }] of Object.entries(file.tensors)) {
   if (type !== 0) throw new Error("the input is packed already: start from the float32 file");
-  const large = shape.length === 2 && name.includes(".blocks.");
+  const large = shape.length === 2 && name.includes(".blocks.") && shape[shape.length - 1] % 32 === 0;
   const bytes = large ? eightBit(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
   matrices += large;
   infos.push(...string(name), u32(shape.length), ...[...shape].reverse().map(u64), u32(large ? 8 : 0), u64(offset));

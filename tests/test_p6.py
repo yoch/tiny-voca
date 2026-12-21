@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -77,6 +78,87 @@ def _synthetic_batch(cfg: Config, batch_size: int = 2, n_tokens: int = 8, frames
         "mel": torch.randn(batch_size, t_frames, cfg.n_mels, generator=g) * 0.5 - 5.0,
         "wave": torch.randn(batch_size, t_frames * cfg.hop, generator=g) * 0.05,
     }
+
+
+def _tiny_cli_run(root, cfg):
+    """Write a 4+2 utterance annotated set under ``root``; return the common training command line."""
+    feat_dir = root / "features"
+    ann_dir = root / "ann"
+    feat_dir.mkdir()
+    ann_dir.mkdir()
+    cfg_path = root / "cfg.json"
+    cfg_path.write_text(json.dumps(cfg.to_dict()), encoding="utf-8")
+
+    ann_fp = "test_ann_p6"
+    meta = {
+        "complete": True,
+        "fingerprint": ann_fp,
+        "acoustic_root": str(feat_dir),
+        "frontend_rules": frontend_rules_fingerprint(),
+        "annotation_version": ANNOTATION_VERSION,
+    }
+    (ann_dir / "annotations.json").write_text(json.dumps(meta), encoding="utf-8")
+
+    def make_split(name: str, count: int, seed_base: int):
+        rows = []
+        for i in range(count):
+            g = torch.Generator().manual_seed(seed_base + i)
+            t_frames = 36
+            tokens = [SYMBOL_TO_ID["<bos>"], SYMBOL_TO_ID["a"], SYMBOL_TO_ID["t"], SYMBOL_TO_ID["i"], SYMBOL_TO_ID["<eos>"]]
+            durs = [4, 10, 8, 10, 4]
+            spk = "F1" if i % 2 == 0 else "M1"
+            uid = f"{name}_{i}_{spk}"
+            rel = f"{uid}.pt"
+            torch.save({
+                "mel": torch.randn(t_frames, cfg.n_mels, generator=g) * 0.5 - 5.0,
+                "prosody": torch.stack((
+                    torch.linspace(-0.1, 0.2, t_frames),
+                    torch.ones(t_frames),
+                    torch.full((t_frames,), -2.0),
+                ), dim=-1),
+                "wave": torch.randn(t_frames * cfg.hop, generator=g) * 0.05,
+            }, feat_dir / rel)
+            rows.append({
+                "id": uid,
+                "text_hash": f"h_{name}_{i // 2}",
+                "text": f"phrase {name} {i}",
+                "speaker": spk,
+                "path": rel,
+                "frames": t_frames,
+                "tokens": tokens,
+                "stress": [0] * len(tokens),
+                "durations": durs,
+                "frontend": frontend_fingerprint(),
+                "frontend_rules": frontend_rules_fingerprint(),
+                "acoustic": cfg.acoustic_fingerprint,
+                "annotation": ann_fp,
+            })
+        (ann_dir / f"{name}.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+    make_split("train", 4, 100)
+    make_split("validation", 2, 200)
+
+    common = [
+        sys.executable, "-m", "tiny_voca.train",
+        "--train", str(ann_dir / "train.jsonl"),
+        "--validation", str(ann_dir / "validation.jsonl"),
+        "--config", str(cfg_path),
+        "--device", "cpu",
+        "--batch-frames", "200",
+        "--max-batch", "2",
+        "--crop-samples", "1024",
+        "--crops", "2",
+        "--gan-start", "2",
+        "--gan-ramp", "4",
+        "--teacher-hold", "1",
+        "--teacher-ramp", "4",
+        "--warmup", "2",
+        "--save-every", "2",
+        "--log-every", "1",
+        "--seed", "42",
+        "--no-preload",
+    ]
+    return common
 
 
 class P6ReplayTests(unittest.TestCase):
@@ -163,82 +245,7 @@ class P6ReplayTests(unittest.TestCase):
         cfg = _tiny_config()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            feat_dir = root / "features"
-            ann_dir = root / "ann"
-            feat_dir.mkdir()
-            ann_dir.mkdir()
-            cfg_path = root / "cfg.json"
-            cfg_path.write_text(json.dumps(cfg.to_dict()), encoding="utf-8")
-
-            ann_fp = "test_ann_p6"
-            meta = {
-                "complete": True,
-                "fingerprint": ann_fp,
-                "acoustic_root": str(feat_dir),
-                "frontend_rules": frontend_rules_fingerprint(),
-                "annotation_version": ANNOTATION_VERSION,
-            }
-            (ann_dir / "annotations.json").write_text(json.dumps(meta), encoding="utf-8")
-
-            def make_split(name: str, count: int, seed_base: int):
-                rows = []
-                for i in range(count):
-                    g = torch.Generator().manual_seed(seed_base + i)
-                    t_frames = 36
-                    tokens = [SYMBOL_TO_ID["<bos>"], SYMBOL_TO_ID["a"], SYMBOL_TO_ID["t"], SYMBOL_TO_ID["i"], SYMBOL_TO_ID["<eos>"]]
-                    durs = [4, 10, 8, 10, 4]
-                    spk = "F1" if i % 2 == 0 else "M1"
-                    uid = f"{name}_{i}_{spk}"
-                    rel = f"{uid}.pt"
-                    torch.save({
-                        "mel": torch.randn(t_frames, cfg.n_mels, generator=g) * 0.5 - 5.0,
-                        "prosody": torch.stack((
-                            torch.linspace(-0.1, 0.2, t_frames),
-                            torch.ones(t_frames),
-                            torch.full((t_frames,), -2.0),
-                        ), dim=-1),
-                        "wave": torch.randn(t_frames * cfg.hop, generator=g) * 0.05,
-                    }, feat_dir / rel)
-                    rows.append({
-                        "id": uid,
-                        "text_hash": f"h_{name}_{i // 2}",
-                        "text": f"phrase {name} {i}",
-                        "speaker": spk,
-                        "path": rel,
-                        "frames": t_frames,
-                        "tokens": tokens,
-                        "stress": [0] * len(tokens),
-                        "durations": durs,
-                        "frontend": frontend_fingerprint(),
-                        "frontend_rules": frontend_rules_fingerprint(),
-                        "acoustic": cfg.acoustic_fingerprint,
-                        "annotation": ann_fp,
-                    })
-                (ann_dir / f"{name}.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
-
-            make_split("train", 4, 100)
-            make_split("validation", 2, 200)
-
-            common = [
-                sys.executable, "-m", "tiny_voca.train",
-                "--train", str(ann_dir / "train.jsonl"),
-                "--validation", str(ann_dir / "validation.jsonl"),
-                "--config", str(cfg_path),
-                "--device", "cpu",
-                "--batch-frames", "200",
-                "--max-batch", "2",
-                "--crop-samples", "1024",
-                "--crops", "2",
-                "--gan-start", "2",
-                "--gan-ramp", "4",
-                "--teacher-hold", "1",
-                "--teacher-ramp", "4",
-                "--warmup", "2",
-                "--save-every", "2",
-                "--log-every", "1",
-                "--seed", "42",
-                "--no-preload",
-            ]
+            common = _tiny_cli_run(root, cfg)
             # Base run 0 -> 2 (saves step-00000002.pt right at gan_start == 2!)
             base_out = root / "base"
             subprocess.run(common + ["--output", str(base_out), "--steps", "2"], check=True, capture_output=True)
@@ -270,6 +277,31 @@ class P6ReplayTests(unittest.TestCase):
                     self.assertTrue(torch.equal(va, vb), f"sampler.{k} mismatch")
                 else:
                     self.assertEqual(va, vb, f"sampler.{k} mismatch")
+
+    def test_cli_restore_state_from_init_two_ranks_matches_resume(self):
+        """With two ranks, each rank takes back its own sampler and RNG (the full retrain branches at gan_start)."""
+        cfg = _tiny_config()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            common = _tiny_cli_run(root, cfg)
+            ranks = [sys.executable, "-m", "torch.distributed.run", "--nproc_per_node", "2", "--master_port", "29517"]
+            common = ranks + common[1:] + ["--distributed"]
+            env = {**os.environ, "OMP_NUM_THREADS": "1"}
+            subprocess.run(common + ["--output", str(root / "base"), "--steps", "2"], check=True, capture_output=True, env=env)
+            ckpt2 = root / "base" / "step-00000002.pt"
+            subprocess.run(common + ["--output", str(root / "resume"), "--resume", str(ckpt2), "--steps", "4"],
+                           check=True, capture_output=True, env=env)
+            subprocess.run(common + ["--output", str(root / "init"), "--init-from", str(ckpt2), "--restore-state-from-init",
+                                     "--steps", "4"], check=True, capture_output=True, env=env)
+            a = torch.load(root / "resume" / "last.pt", map_location="cpu", weights_only=True)
+            b = torch.load(root / "init" / "last.pt", map_location="cpu", weights_only=True)
+            for k in a["system"]:
+                self.assertTrue(torch.equal(a["system"][k], b["system"][k]), f"mismatch in system.{k}")
+            self.assertEqual(len(a["ranks"]), 2)
+            for ra, rb in zip(a["ranks"], b["ranks"]):
+                self.assertTrue(torch.equal(ra["torch_rng"], rb["torch_rng"]))
+                self.assertEqual(repr(ra["sampler"]), repr(rb["sampler"]))
+            self.assertNotEqual(repr(a["ranks"][0]["sampler"]), repr(a["ranks"][1]["sampler"]))
 
     def test_blind_ab_ui_discovers_pairs_and_blocks_key_files(self):
         with tempfile.TemporaryDirectory() as tmp:

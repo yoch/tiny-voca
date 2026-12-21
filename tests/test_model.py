@@ -153,6 +153,35 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(unchanged, [])
         self.assertTrue(all(p.grad is None or torch.isfinite(p.grad).all() for p in system.parameters()))
 
+    def test_speed_options_cached_gan_scale_and_bf16(self):
+        c = small_config()
+        batch = collate([sample(c), sample(c, voice=1, durations=(5, 6, 7, 6, 12, 3, 6, 14, 7, 6, 0, 8))])
+        recipe = {**RECIPE, "gan_ramp": 4, "gan_scale_every": 3}
+        torch.manual_seed(3)
+        system, critics = TrainingSystem(c), Discriminators(periods=(2, 3), resolutions=((256, 64),))
+        optimizer = torch.optim.AdamW(system.parameters(), lr=1e-3)
+        d_optimizer = torch.optim.AdamW(critics.parameters(), lr=1e-3)
+        cache, scales, ratios = {}, [], []
+        for step in (1, 2, 3, 4):     # gan_start 1: the ratio is measured at steps 1 and 4, reused at 2 and 3
+            scales.append(optimize_step(system, critics, optimizer, d_optimizer, batch, step, recipe, gan_cache=cache)["gan_scale"])
+            ratios.append(cache["ratio"])
+        self.assertEqual(ratios[0], ratios[1])
+        self.assertEqual(ratios[1], ratios[2])
+        self.assertNotEqual(ratios[2], ratios[3])
+        for step, scale in ((2, scales[1]), (3, scales[2])):
+            self.assertAlmostEqual(scale, 0.7 * min(1.0, step / 4) * ratios[0], places=4)
+        # bf16 autocast: finite losses, every inference module still trained, close to float32 on the same batch.
+        results = {}
+        for amp in ("none", "bf16"):
+            torch.manual_seed(4)
+            system, critics = TrainingSystem(c), Discriminators(periods=(2, 3), resolutions=((256, 64),))
+            optimizer = torch.optim.AdamW(system.parameters(), lr=1e-3)
+            d_optimizer = torch.optim.AdamW(critics.parameters(), lr=1e-3)
+            results[amp] = optimize_step(system, critics, optimizer, d_optimizer, batch, 2, {**RECIPE, "amp": amp})
+            self.assertTrue(all(math.isfinite(v) for v in results[amp].values()), results[amp])
+        for key in ("mel", "stft", "discriminator"):
+            self.assertAlmostEqual(results["bf16"][key], results["none"][key], delta=0.05 * abs(results["none"][key]) + 1e-3)
+
     def test_adversarial_gradient_is_balanced_against_reconstruction(self):
         # Regression for the "GAN phase that does nothing": with fixed weights the adversarial
         # gradient at the waveform was under 1% of the spectral one on the real run.
@@ -324,6 +353,53 @@ class ModelTests(unittest.TestCase):
                              {"grown": [], "new": [], "dropped": [], "critics": True, "optimizer": True})
             run(["--output", str(root / "branch"), "--steps", "4", "--resume", str(root / "branch/last.pt")] + changed)
             self.assertEqual(torch.load(root / "branch/last.pt", weights_only=True)["step"], 4)
+            # Synthesis-only config fields (no new parameters) may change on a branch, never on a resume;
+            # a field that changes the parameters may change on neither.
+            import dataclasses
+            mixed = dataclasses.replace(c, aperiodicity=tuple((1000.0, 0.5 if i == 0 else 0.0) for i in range(len(c.speakers))))
+            (root / "mixed.json").write_text(json.dumps(mixed.to_dict()))
+            with_mixed = [arg if arg != str(root / "config.json") else str(root / "mixed.json") for arg in base]
+            result = subprocess.run(with_mixed + ["--output", str(root / "resumed"), "--steps", "3", "--resume", str(root / "resumed/last.pt")],
+                                    capture_output=True, text=True, env=env, timeout=600)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("different model configuration", result.stderr)
+            result = subprocess.run(with_mixed + ["--output", str(root / "mixed"), "--steps", "3", "--init-from", str(root / "resumed/last.pt")],
+                                    capture_output=True, text=True, env=env, timeout=600)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            branch = torch.load(root / "mixed/last.pt", weights_only=True)
+            self.assertEqual(Config.from_dict(branch["config"]), mixed)
+            self.assertEqual(branch["recipe"]["branched_from"]["config_changed"], {"aperiodicity": None})
+            self.assertTrue(branch["recipe"]["branched_from"]["loaded"]["optimizer"])
+            # A cached GAN scale is part of the recipe and of the saved state, so a resume reuses the same ratio.
+            run(["--output", str(root / "cached"), "--steps", "2", "--gan-scale-every", "4"])
+            cached = torch.load(root / "cached/last.pt", weights_only=True)
+            self.assertEqual(cached["recipe"]["gan_scale_every"], 4)
+            self.assertIn("ratio", cached["gan_cache"])
+            run(["--output", str(root / "cached"), "--steps", "3", "--gan-scale-every", "4", "--resume", str(root / "cached/last.pt")])
+            self.assertEqual(torch.load(root / "cached/last.pt", weights_only=True)["gan_cache"], cached["gan_cache"])
+            # A learned modulation head adds parameters: it may still branch, and the existing moments carry over.
+            banded = dataclasses.replace(mixed, aperiodicity_bands=(250.0, 1500.0, 6000.0), glottal_noise=True)
+            (root / "banded.json").write_text(json.dumps(banded.to_dict()))
+            result = subprocess.run([arg if arg != str(root / "config.json") else str(root / "banded.json") for arg in base]
+                                    + ["--output", str(root / "banded"), "--steps", "3", "--init-from", str(root / "resumed/last.pt")],
+                                    capture_output=True, text=True, env=env, timeout=600)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            branch = torch.load(root / "banded/last.pt", weights_only=True)
+            self.assertEqual(Config.from_dict(branch["config"]), banded)
+            self.assertEqual(branch["recipe"]["branched_from"]["config_changed"],
+                             {"aperiodicity": None, "aperiodicity_bands": None, "glottal_noise": None})
+            loaded = branch["recipe"]["branched_from"]["loaded"]
+            self.assertEqual(sorted(loaded["new"]), ["model.vocoder.aperiodic.bias", "model.vocoder.aperiodic.weight"])
+            self.assertTrue(loaded["optimizer"] and loaded["critics"])
+            source = torch.load(root / "resumed/last.pt", weights_only=True)
+            self.assertEqual(len(branch["optimizer"]["state"]), len(source["optimizer"]["state"]) + 2)
+            wider =dataclasses.replace(c, feedforward=c.feedforward + 8)
+            (root / "wider.json").write_text(json.dumps(wider.to_dict()))
+            result = subprocess.run([arg if arg != str(root / "config.json") else str(root / "wider.json") for arg in base]
+                                    + ["--output", str(root / "wider"), "--steps", "3", "--init-from", str(root / "resumed/last.pt")],
+                                    capture_output=True, text=True, env=env, timeout=600)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("feedforward", result.stderr)
 
 
 if __name__ == "__main__":

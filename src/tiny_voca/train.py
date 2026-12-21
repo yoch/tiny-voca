@@ -8,6 +8,7 @@ downloads and no infrastructure management happen here.
 
 import argparse
 from collections import defaultdict
+import contextlib
 import json
 import math
 import os
@@ -16,10 +17,12 @@ import time
 import torch
 from torch import nn
 from torch.nn import functional as F
-from .config import CHECKPOINT_FORMAT, Config
+from .config import CHECKPOINT_FORMAT, BRANCHABLE, Config
 from .data import AnnotatedDataset, BucketSampler, collate, release_memory
 from .losses import (
+    CRITIC_RESOLUTIONS,
     Discriminators,
+    PeriodDiscriminator,
     SpectralLoss,
     discriminator_loss,
     generator_gan_loss,
@@ -47,10 +50,11 @@ class TrainingSystem(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.model = TinyVoca(config)
-        self.mel_head = nn.Linear(config.channels, config.n_mels)   # auxiliary, not exported
+        self.mel_head = nn.Linear(config.effective_frame_channels, config.n_mels)   # auxiliary, not exported
         self.spectral = SpectralLoss(config.sample_rate)
 
-    def objective(self, batch, teacher_probability, weights=WEIGHTS, random_phase=True, prosody_grad_scale=1.0):
+    def objective(self, batch, teacher_probability, weights=WEIGHTS, random_phase=True, prosody_grad_scale=1.0, teacher_model=None, distill_weight=0.0,
+                  distill_mode="all"):
         """Loss on full utterances. Returns ``(loss, terms, auxiliary)``.
 
         ``teacher_probability`` is the per-utterance chance that the acoustic
@@ -100,14 +104,38 @@ class TrainingSystem(nn.Module):
         mel_target = (batch["mel"] - c.mel_mean) / c.mel_scale
         mel_head = masked_mean((self.mel_head(acoustic).float() - mel_target).abs().mean(-1), frame_mask)
         phase = 2 * math.pi * torch.rand(len(lengths), device=lengths.device) if random_phase else None
-        wave = m.vocoder(acoustic, m.frequency(target[..., 0]), lengths, phase=phase)
-        stft, mel = self.spectral(wave, batch["wave"], lengths * c.hop)
+        wave = m.vocoder(acoustic, m.frequency(target[..., 0]), lengths, phase=phase, speakers=batch["speakers"])
+        with torch.autocast(device_type=wave.device.type, enabled=False):
+            stft, mel = self.spectral(wave.float(), batch["wave"].float(), lengths * c.hop)
         terms = dict(duration=duration, pause=pause, pitch=pitch, pitch_spread=pitch_spread, voicing=voicing, energy=energy,
                      mel_head=mel_head, stft=stft, mel=mel)
         loss = sum(weights[name] * value for name, value in terms.items())
         if pitch_shape_weight > 0.0:
             loss = loss + pitch_shape_weight * pitch_shape
         terms["pitch_shape"] = pitch_shape
+        if teacher_model is not None and distill_weight > 0.0:
+            with torch.no_grad():
+                # Speaker indices follow the student's config; the teacher may list the voices in another order.
+                order = [teacher_model.config.speakers.index(v) for v in self.model.config.speakers]
+                t_speakers = torch.tensor(order, device=batch["speakers"].device)[batch["speakers"]]
+                t_hid, t_mask = teacher_model.encode(batch["tokens"], batch["stress"], batch["token_lengths"], t_speakers)
+                t_frames, t_fmask, _ = teacher_model.expand(t_hid, batch["durations"], t_mask, t_speakers)
+                t_phid, t_pros = teacher_model.predict_prosody(t_frames, t_fmask)
+                t_pros = t_pros.float()
+                if distill_mode == "all":
+                    t_ac = teacher_model.decode(t_phid, condition.to(t_phid.dtype), t_fmask)
+                    t_h = teacher_model.vocoder.harmonic(t_ac).float()
+                    t_n = teacher_model.vocoder.noise(t_ac).float()
+            # Prosody (log F0, voiced logit, energy): always. Vocoder cepstra and gains: only in "all" mode, since a
+            # teacher with an artefact in its filters (the fr5v low-voice buzz) would hand it on.
+            distill = 0.5 * masked_mean((prediction - t_pros).abs().mean(-1), frame_mask)
+            if distill_mode == "all":
+                s_h = m.vocoder.harmonic(acoustic).float()
+                s_n = m.vocoder.noise(acoustic).float()
+                distill = distill + (masked_mean((s_h - t_h).abs().mean(-1), frame_mask)
+                                     + masked_mean((s_n - t_n).abs().mean(-1), frame_mask))
+            loss = loss + distill_weight * distill
+            terms["distill"] = distill
         with torch.no_grad():
             voiced = sung
             predicted = m.predict_durations(hidden, token_mask, batch["tokens"])
@@ -138,6 +166,19 @@ def learning_rate(step, base, warmup, half_life, start=0):
     """Linear warm-up from ``start`` (0, or the step a run was branched at),
     then halving every ``half_life`` steps."""
     return base * min(1.0, (step - start + 1) / max(warmup, 1)) * 0.5 ** (step / half_life)
+
+
+def gan_ratio_at(recipe, step):
+    """``gan_ratio``, or the piecewise-linear ``gan_ratio_schedule`` [[step, ratio], ...] (held flat outside it)."""
+    points = recipe.get("gan_ratio_schedule")
+    if not points:
+        return recipe["gan_ratio"]
+    if step <= points[0][0]:
+        return points[0][1]
+    for (s0, r0), (s1, r1) in zip(points, points[1:]):
+        if step <= s1:
+            return r0 + (r1 - r0) * (step - s0) / max(s1 - s0, 1)
+    return points[-1][1]
 
 
 def teacher_probability(step, hold, ramp, final):
@@ -205,8 +246,20 @@ class GradientSync:
         return tensor
 
 
-def optimize_step(system, critics, optimizer, critic_optimizer, batch, step, recipe, sync=None):
+def floats(features):
+    """Critic outputs [(score, [feature maps])] in float32, so the GAN losses are not reduced in bfloat16."""
+    return [(score.float(), [f.float() for f in maps]) for score, maps in features]
+
+
+def optimize_step(system, critics, optimizer, critic_optimizer, batch, step, recipe, sync=None, gan_cache=None, teacher_model=None):
+    """One update. ``gan_cache`` (a dict kept by the caller and saved with the run) holds the reconstruction/GAN
+    gradient-norm ratio when ``recipe["gan_scale_every"]`` > 1: the two extra backward passes that measure it then
+    run only every that many steps, and the steps between reuse it (the ramp still advances every step)."""
     weights = recipe["weights"]
+    if recipe.get("amp") == "bf16":
+        autocast = lambda: torch.autocast(device_type=batch["wave"].device.type, dtype=torch.bfloat16)
+    else:
+        autocast = contextlib.nullcontext
     branch = recipe.get("branched_from") or {}
     start = 0 if branch.get("keep_schedule") else branch.get("step", 0)
     for group in optimizer.param_groups:
@@ -216,12 +269,16 @@ def optimize_step(system, critics, optimizer, critic_optimizer, batch, step, rec
     optimizer.zero_grad(set_to_none=True)
     probability = teacher_probability(step, recipe["teacher_hold"], recipe["teacher_ramp"], recipe["teacher_final"])
     prosody_grad_scale = float(recipe.get("prosody_grad_scale", 1.0))
-    loss, metrics, auxiliary = system.objective(batch, probability, weights, prosody_grad_scale=prosody_grad_scale)
+    with autocast():
+        loss, metrics, auxiliary = system.objective(batch, probability, weights, prosody_grad_scale=prosody_grad_scale, teacher_model=teacher_model, distill_weight=float(recipe.get('distill_weight', 0.0)),
+                                                  distill_mode=recipe.get('distill_mode', 'all'))
     if step >= recipe["gan_start"]:
         wave = auxiliary["wave"]
         fake, real, index = crops(wave, batch["wave"], batch["frame_lengths"] * system.model.config.hop, recipe["crop_samples"], recipe["crops"])
         critic_optimizer.zero_grad(set_to_none=True)
-        d_loss = discriminator_loss(critics(real), critics(fake.detach()))
+        with autocast():
+            real_scores, fake_scores = critics(real), critics(fake.detach())
+        d_loss = discriminator_loss(floats(real_scores), floats(fake_scores))
         d_loss.backward()
         if sync is not None:
             sync.average(critics)
@@ -229,23 +286,31 @@ def optimize_step(system, critics, optimizer, critic_optimizer, batch, step, rec
         critic_optimizer.step()
         critics.requires_grad_(False)
         try:
-            with torch.no_grad():
+            with torch.no_grad(), autocast():
                 real_features = critics(real)
-            adversarial, matching = generator_gan_loss(real_features, critics(fake))
+            with autocast():
+                fake_features = critics(fake)
+            adversarial, matching = generator_gan_loss(floats(real_features), floats(fake_features), recipe.get("matching_critics"))
             gan = adversarial + recipe["feature_matching"] * matching
             # Fixed weights cannot balance these terms: measured at the waveform, the
             # adversarial gradient was under 1% of the spectral one, i.e. switched off.
             # Scale the GAN term so that, inside the windows the critics saw, its
             # gradient is ``gan_ratio`` times the reconstruction gradient.
-            reconstruction_gradient = torch.autograd.grad(auxiliary["reconstruction"], wave, retain_graph=True)[0].gather(1, index)
-            gan_gradient = torch.autograd.grad(gan, wave, retain_graph=True)[0].gather(1, index)
             ramp = min(1.0, (step - recipe["gan_start"] + 1) / max(recipe["gan_ramp"], 1))
-            if sync is None:
-                reconstruction_norm, gan_norm = reconstruction_gradient.norm(), gan_gradient.norm()
-            else:   # norms over the whole (all-rank) batch, so every rank uses the same scale
-                squares = sync.sum(torch.stack((reconstruction_gradient.square().sum(), gan_gradient.square().sum())))
-                reconstruction_norm, gan_norm = squares[0].sqrt(), squares[1].sqrt()
-            scale = (recipe["gan_ratio"] * ramp * reconstruction_norm / gan_norm.clamp_min(1e-12))
+            every = int(recipe.get("gan_scale_every", 1))
+            if every > 1 and gan_cache is not None and "ratio" in gan_cache and (step - recipe["gan_start"]) % every:
+                scale = torch.tensor(gan_ratio_at(recipe, step) * ramp * gan_cache["ratio"], device=wave.device)
+            else:
+                reconstruction_gradient = torch.autograd.grad(auxiliary["reconstruction"], wave, retain_graph=True)[0].gather(1, index)
+                gan_gradient = torch.autograd.grad(gan, wave, retain_graph=True)[0].gather(1, index)
+                if sync is None:
+                    reconstruction_norm, gan_norm = reconstruction_gradient.norm(), gan_gradient.norm()
+                else:   # norms over the whole (all-rank) batch, so every rank uses the same scale
+                    squares = sync.sum(torch.stack((reconstruction_gradient.square().sum(), gan_gradient.square().sum())))
+                    reconstruction_norm, gan_norm = squares[0].sqrt(), squares[1].sqrt()
+                scale = (gan_ratio_at(recipe, step) * ramp * reconstruction_norm / gan_norm.clamp_min(1e-12))
+                if every > 1 and gan_cache is not None:
+                    gan_cache["ratio"] = float(reconstruction_norm / gan_norm.clamp_min(1e-12))
             scale = scale.clamp(max=recipe["gan_scale_max"]).detach()
             loss = loss + scale * gan
             metrics.update(discriminator=d_loss, adversarial=adversarial, feature_matching=matching, gan_scale=scale)
@@ -304,6 +369,17 @@ def load_compatible(module, state):
     return report
 
 
+def remap_optimizer(saved, names, new):
+    """Optimizer state saved for a parameter list without the ``new`` names, re-indexed for ``names``: the existing
+    parameters keep their moments, the new ones start fresh. Needs one parameter group in both."""
+    old = [name for name in names if name not in new]
+    if len(saved["param_groups"]) != 1 or len(saved["param_groups"][0]["params"]) != len(old):
+        raise ValueError("optimizer state does not match the branched parameters")
+    index = {name: i for i, name in enumerate(names)}
+    state = {index[old[i]]: value for i, value in saved["state"].items()}
+    return {"state": state, "param_groups": [{**saved["param_groups"][0], "params": list(range(len(names)))}]}
+
+
 def balanced_indices(dataset, limit):
     """Stable round-robin over voices, independent of manifest order."""
     groups = defaultdict(list)
@@ -355,6 +431,9 @@ def validate(system, dataset, indices, device, weights=WEIGHTS, batch_size=8):
             _, metrics, _ = system.objective(batch, probability, weights, random_phase=False)
             totals[f"validation_{name}_mel"] += float(metrics["mel"]) * size
             totals[f"validation_{name}_stft"] += float(metrics["stft"]) * size
+            excess = getattr(system.model.vocoder, "last_mask_excess", None)
+            if name == "teacher_forced" and excess is not None:   # RMS |M - 1| of the glottal mask, if present
+                totals["validation_mask_excess"] += float(excess.abs().square().mean().sqrt()) * size
         for key in ("duration", "pause_accuracy", "pause_length_ratio", "pitch_error_semitones", "pitch_spread_ratio",
                     "pitch_shape", "voicing_accuracy", "duration_length_ratio", "duration_length_error"):
             totals["validation_" + key] += float(metrics[key]) * size
@@ -386,11 +465,29 @@ def main():
                         help="When step < gan_start, consume the same RNG draw as GAN crops() to stay RNG-aligned with GAN arms")
     parser.add_argument("--gan-start", type=int, default=8000)
     parser.add_argument("--gan-ratio", type=float, default=0.7, help="Adversarial gradient as a fraction of the reconstruction gradient at the waveform")
+    parser.add_argument("--gan-ratio-schedule", default="",
+                        help="Piecewise-linear gan ratio STEP:RATIO[,STEP:RATIO...] (flat outside), overriding --gan-ratio, "
+                             "e.g. 115000:0.7,135000:6 raises it progressively after a branch")
     parser.add_argument("--gan-ramp", type=int, default=3000, help="Steps over which the adversarial term fades in while the critics warm up")
     parser.add_argument("--feature-matching", type=float, default=30.0, help="Feature-matching weight inside the adversarial term")
     parser.add_argument("--gan-scale-max", type=float, default=2000.0)
+    parser.add_argument("--extra-critic-resolutions", default="",
+                        help="Extra spectrogram critics FFT:HOP[,FFT:HOP...] added to the default ones, e.g. 128:32,256:64 "
+                             "(short windows see the energy distribution inside one glottal period)")
+    parser.add_argument("--extra-critics-adversarial-only", action="store_true",
+                        help="Leave the extra critics out of feature matching (adversarial term only)")
+    parser.add_argument("--no-period-fm", action="store_true",
+                        help="Leave the time-domain PeriodDiscriminators out of feature matching (adversarial term only)")
     parser.add_argument("--crop-samples", type=int, default=8192)
     parser.add_argument("--crops", type=int, default=2, help="Discriminator windows per utterance")
+    parser.add_argument("--amp", choices=("none", "bf16"), default="none",
+                        help="bf16 autocast for the networks and critics (the vocoder and spectral losses stay float32); "
+                             "needs a GPU with bfloat16 (Ampere or later)")
+    parser.add_argument("--gan-scale-every", type=int, default=1,
+                        help="Measure the reconstruction/GAN gradient ratio every N steps and reuse it in between "
+                             "(saves two backward passes on the other steps)")
+    parser.add_argument("--compile-critics", action="store_true",
+                        help="torch.compile the critics (fixed-size crops); a speed option only, not part of the recipe")
     parser.add_argument("--teacher-hold", type=int, default=3000, help="Steps with recorded prosody conditioning only")
     parser.add_argument("--teacher-ramp", type=int, default=7000)
     parser.add_argument("--teacher-final", type=float, default=0.0, help="Share of utterances still conditioned on recorded prosody "
@@ -420,7 +517,13 @@ def main():
                         "torchrun --nproc_per_node N. Each rank takes 1/N of the utterances and of --batch-frames / --max-batch "
                         "(same global batch); gradients are averaged; rank 0 validates, logs and saves")
     parser.add_argument("--compact-cache", action="store_true", help="Keep cached waveforms as int16 when exact (half the RAM)")
+    parser.add_argument("--distill-from", type=Path, help="Frozen teacher checkpoint (inference.pt or checkpoint.pt) for cepstrum + prosody distillation")
+    parser.add_argument("--distill-weight", type=float, default=1.0, help="Weight of the distillation loss when --distill-from is set")
+    parser.add_argument("--distill-mode", choices=("all", "prosody"), default="all",
+                        help="all: vocoder cepstra and gains + prosody; prosody: only the teacher's log F0, voicing and energy")
     args = parser.parse_args()
+    if args.distill_mode != "all" and not args.distill_from:
+        parser.error("--distill-mode needs --distill-from")
     if min(args.steps, args.batch_frames, args.max_batch, args.save_every, args.keep_every, args.log_every, args.crops, args.gan_ramp) < 1:
         parser.error("steps, batch limits and intervals must be positive")
     if args.max_seconds <= 0 or args.learning_rate <= 0 or args.lr_half_life <= 0 or not 0 <= args.teacher_final <= 1:
@@ -489,7 +592,20 @@ def main():
         train.preload(pool)
         if lead:
             validation.preload(validation_indices)
-    system, critics = TrainingSystem(c).to(args.device), Discriminators().to(args.device)
+    extra = [tuple(int(v) for v in item.split(":")) for item in args.extra_critic_resolutions.split(",") if item.strip()]
+    if any(len(r) != 2 or r[1] <= 0 or r[0] < r[1] for r in extra):
+        raise ValueError("--extra-critic-resolutions takes FFT:HOP pairs with FFT >= HOP > 0")
+    if args.extra_critics_adversarial_only and not extra:
+        parser.error("--extra-critics-adversarial-only needs --extra-critic-resolutions")
+    # Model first, critics second (the extra critics come last), so the RNG draws of a default run are unchanged.
+    system = TrainingSystem(c).to(args.device)
+    critics = Discriminators(resolutions=CRITIC_RESOLUTIONS + tuple(extra)).to(args.device)
+    if args.compile_critics:
+        # The generator step takes autograd.grad(..., retain_graph=True) through the critics, which compiled
+        # backward functions with donated buffers refuse.
+        from torch._functorch import config as functorch_config
+        functorch_config.donated_buffer = False
+        critics.forward = torch.compile(critics.forward)
     count = sum(p.numel() for p in system.model.parameters())
     if count > 5_000_000:
         raise ValueError(f"inference parameter budget exceeded: {count:,}")
@@ -511,6 +627,47 @@ def main():
         recipe["separate_prosody_clip"] = True
     if args.align_gan_rng:
         recipe["align_gan_rng"] = True
+    if args.amp != "none":
+        recipe["amp"] = args.amp
+    if args.gan_scale_every > 1:
+        recipe["gan_scale_every"] = args.gan_scale_every
+    if args.gan_ratio_schedule:   # absent = the constant --gan-ratio, so older recipes are unchanged
+        points = [[int(a), float(b)] for a, b in (item.split(":") for item in args.gan_ratio_schedule.split(","))]
+        if any(b[0] <= a[0] for a, b in zip(points, points[1:])) or min(r for _, r in points) < 0:
+            raise ValueError("--gan-ratio-schedule needs increasing steps and non-negative ratios")
+        recipe["gan_ratio_schedule"] = points
+    if extra:   # absent = the default critics, so recipes written before the option still resume
+        recipe["extra_critic_resolutions"] = [list(r) for r in extra]
+    if args.no_period_fm or args.extra_critics_adversarial_only:
+        start = sum(isinstance(net, PeriodDiscriminator) for net in critics.networks) if args.no_period_fm else 0
+        end = len(critics.networks) - (len(extra) if args.extra_critics_adversarial_only else 0)
+        if start >= end:
+            parser.error("no critics left for feature matching")
+        recipe["matching_critics"] = list(range(start, end))
+    teacher_model = None
+    if args.distill_from:
+        t_state = torch.load(args.distill_from, map_location=args.device, weights_only=True)
+        t_cfg = Config.from_dict(t_state["config"])
+        teacher_model = TinyVoca(t_cfg).to(args.device)
+        if "model" in t_state:
+            teacher_model.load_state_dict(t_state["model"])
+        else:
+            teacher_model.load_state_dict({k.removeprefix("model."): v for k, v in t_state["system"].items() if k.startswith("model.")})
+        teacher_model.eval()
+        teacher_model.requires_grad_(False)
+        missing = [s for s in c.speakers if s not in t_cfg.speakers]
+        compared = ("vocab_size", "hop") + (("cep_causal", "cep_anti", "noise_cep", "synth_hop", "noise_hop",
+                                             "harmonic_fir_taps", "harmonic_fir_anti",
+                                             "harmonic_mode", "harmonic_conv_fft", "vocos_band")
+                                            if args.distill_mode == "all" else ())
+        mismatch = [k for k in compared if getattr(t_cfg, k) != getattr(c, k)]
+        if missing or mismatch:
+            raise ValueError(f"--distill-from teacher incompatible: voices missing {missing}, config differs on {mismatch}")
+        recipe["distill_weight"] = float(args.distill_weight)
+        if args.distill_mode != "all":   # absent = "all", so recipes written before the option still resume
+            recipe["distill_mode"] = args.distill_mode
+        recipe["distill_teacher"] = t_cfg.fingerprint   # a resume must use the same teacher configuration
+    gan_cache = {}
     if world > 1:
         recipe["world_size"] = world
     recipe["branched_from"] = None
@@ -524,8 +681,11 @@ def main():
                           or state["annotation"] != train.annotation):
             raise ValueError("checkpoint was trained with a different front end, phonetic rules or annotation run "
                              "(branch with --init-from and --new-data to fine-tune on new annotations)")
-        if state["config"] != c.to_dict():
-            raise ValueError("checkpoint was trained with a different model configuration")
+        changed = {key for key in set(state["config"]) | set(c.to_dict()) if state["config"].get(key) != c.to_dict().get(key)}
+        # A branch may change synthesis-only settings, which add no parameters (same tensors, same shapes).
+        if changed - (BRANCHABLE if what == "branched" else set()):
+            raise ValueError(f"checkpoint was trained with a different model configuration: {sorted(changed)}")
+        return sorted(changed)
     if args.resume:
         state = torch.load(args.resume, map_location=args.device, weights_only=True)
         compatible(state, "resumed")
@@ -534,6 +694,7 @@ def main():
             raise ValueError("resume recipe or dataset mismatch (use --init-from to branch a new run with a changed recipe)")
         system.load_state_dict(state["system"])
         critics.load_state_dict(state["critics"])
+        gan_cache.update(state.get("gan_cache") or {})
         optimizer.load_state_dict(state["optimizer"])
         critic_optimizer.load_state_dict(state["critic_optimizer"])
         own = state["ranks"][rank] if world > 1 else state
@@ -549,21 +710,32 @@ def main():
         state = torch.load(args.init_from, map_location=args.device, weights_only=True)
         # The symbol inventory is fixed (vocabulary size is part of the configuration),
         # so a checkpoint can be fine-tuned on another annotation run or front end.
-        compatible(state, "branched", same_data=not args.new_data)
+        config_changed = compatible(state, "branched", same_data=not args.new_data)
         step = state["step"]
         loaded = load_compatible(system, state["system"])
         if args.restore_state_from_init:
             if state["datasets"] != fingerprints:
                 raise ValueError("--restore-state-from-init requires identical datasets")
-            if loaded["grown"] or loaded["new"] or loaded["dropped"]:
+            # Added modules (a new head, an extra critic) start fresh; everything else must match exactly.
+            loaded_critics = load_compatible(critics, state["critics"])
+            if loaded["grown"] or loaded["dropped"] or loaded_critics["grown"] or loaded_critics["dropped"]:
                 raise ValueError("--restore-state-from-init requires identical model parameter shapes")
-            critics.load_state_dict(state["critics"])
-            optimizer.load_state_dict(state["optimizer"])
-            critic_optimizer.load_state_dict(state["critic_optimizer"])
-            sampler.load_state(state["sampler"])
-            torch.set_rng_state(state["torch_rng"].cpu())
-            if str(args.device).startswith("cuda") and state["cuda_rng"] is not None:
-                torch.cuda.set_rng_state_all([x.cpu() for x in state["cuda_rng"]])
+            optimizer.load_state_dict(remap_optimizer(state["optimizer"], [n for n, _ in system.named_parameters()],
+                                                      set(loaded["new"])))
+            critic_optimizer.load_state_dict(remap_optimizer(state["critic_optimizer"],
+                                                             [n for n, _ in critics.named_parameters()],
+                                                             set(loaded_critics["new"])))
+            loaded["new_critics"] = loaded_critics["new"]
+            if (world > 1) != ("ranks" in state) or (world > 1 and len(state["ranks"]) != world):
+                raise ValueError("--restore-state-from-init requires the checkpoint's world size")
+            own = state["ranks"][rank] if world > 1 else state   # each rank takes back its own sampler and RNG
+            sampler.load_state(own["sampler"])
+            torch.set_rng_state(own["torch_rng"].cpu())
+            if str(args.device).startswith("cuda") and own["cuda_rng"] is not None:
+                if world > 1:
+                    torch.cuda.set_rng_state(own["cuda_rng"].cpu())
+                else:
+                    torch.cuda.set_rng_state_all([x.cpu() for x in own["cuda_rng"]])
             loaded.update(critics=True, optimizer=True, sampler=True, rng=True)
             recipe["branched_from"] = {
                 "step": step,
@@ -572,6 +744,8 @@ def main():
                 "datasets": state["datasets"],
                 "loaded": loaded,
             }
+            if config_changed:
+                recipe["branched_from"]["config_changed"] = {key: state["config"].get(key) for key in config_changed}
         else:
             # Critics that have already been trained are taken over, otherwise a branch
             # in the adversarial phase would hand full-strength gradients from untrained
@@ -580,10 +754,15 @@ def main():
             if loaded["critics"]:
                 critics.load_state_dict(state["critics"])
                 critic_optimizer.load_state_dict(state["critic_optimizer"])
-            loaded["optimizer"] = not loaded["grown"] and not loaded["new"] and not loaded["dropped"]
-            if loaded["optimizer"]:
+            loaded["optimizer"] = not loaded["grown"] and not loaded["dropped"]
+            if loaded["optimizer"] and loaded["new"]:   # added parameters (e.g. a new head): the others keep their moments
+                optimizer.load_state_dict(remap_optimizer(state["optimizer"], [n for n, _ in system.named_parameters()],
+                                                          set(loaded["new"])))
+            elif loaded["optimizer"]:
                 optimizer.load_state_dict(state["optimizer"])
             recipe["branched_from"] = {"step": step, "recipe": state["recipe"], "datasets": state["datasets"], "loaded": loaded}
+            if config_changed:
+                recipe["branched_from"]["config_changed"] = {key: state["config"].get(key) for key in config_changed}
             if args.new_data:
                 recipe["branched_from"].update(frontend=state["frontend"], frontend_rules=state.get("frontend_rules"),
                                                annotation=state["annotation"])
@@ -620,6 +799,8 @@ def main():
                  "frontend_rules": frontend_rules_fingerprint(), "annotation": train.annotation,
                  "step": step, "datasets": fingerprints, "recipe": recipe, "system": system.state_dict(), "critics": critics.state_dict(),
                  "optimizer": optimizer.state_dict(), "critic_optimizer": critic_optimizer.state_dict(), **mine}
+        if gan_cache:
+            state["gan_cache"] = dict(gan_cache)
         if ranks is not None:
             state["ranks"] = ranks
         return state
@@ -631,7 +812,7 @@ def main():
     window, window_steps, window_start = defaultdict(float), 0, time.monotonic()
     while step < args.steps:
         batch = collate([train[pool[i]] for i in sampler.next()], args.device)
-        metrics = optimize_step(system, critics, optimizer, critic_optimizer, batch, step, recipe, sync)
+        metrics = optimize_step(system, critics, optimizer, critic_optimizer, batch, step, recipe, sync, gan_cache, teacher_model=teacher_model)
         step += 1
         if world > 1 and os.environ.get("TINY_VOCA_CHECK_SYNC"):   # debugging: the weights must stay identical on all ranks
             checksum = torch.stack([torch.cat([p.detach().double().reshape(-1) for p in m.parameters()]).sum()

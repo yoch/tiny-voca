@@ -1,21 +1,24 @@
 # tiny-voca
 
-> **This is the `french` branch of a fork.** It turns tiny-voca into a French
-> model: an eSpeak NG (`fr`) front end with French rules for liaisons, elisions
-> and words eSpeak reads wrongly, a French test suite, multi-GPU training and
-> the scripts that built the French data. Its weights are
-> [ymelka/tiny-voca-french](https://huggingface.co/ymelka/tiny-voca-french)
-> (five voices, 4.5M parameters), with a
-> [demo](https://huggingface.co/spaces/ymelka/tiny-voca-french). This branch
-> reads French only: for the English model, use
+> **This is the `french` branch of a fork (`french-v2`).** It turns tiny-voca
+> into a French 5-voice model (`F1`, `M1`, `GF2`, `NM`, `SW`): an eSpeak NG
+> (`fr`, v1.51) front end with French rules v4 (liaisons, elisions, dates,
+> acronyms and loanwords), a 98-case French golden test suite, an asymmetric
+> Tier 2 backbone with the `pulse_vocos` harmonic vocoder (**2.53M parameters**,
+> `-44%` vs `french-v1`), plus ONNX (FP32 / INT8 5.8 MB) and pure-JS GGUF
+> (`Q8_0` 6.1 MB) exports. Its weights are
+> [ymelka/tiny-voca-french](https://huggingface.co/ymelka/tiny-voca-french),
+> with a live browser [demo](https://huggingface.co/spaces/ymelka/tiny-voca-french)
+> (report: `docs/experiments/V2F-pulse-vocos-5v.md`, config: `configs/v2f_fr5v.json`).
+> This branch reads French only: for the English model, use
 > [n4ze3m/tiny-voca](https://github.com/n4ze3m/tiny-voca).
 >
 > ```bash
 > sudo apt install espeak-ng      # tested with 1.51
-> pip install "tiny-voca @ git+https://github.com/yoch/tiny-voca@french-v1"
+> pip install "tiny-voca @ git+https://github.com/yoch/tiny-voca@french-v2"
 > hf download ymelka/tiny-voca-french --local-dir tiny-voca-french
-> python -m tiny_voca.infer --checkpoint tiny-voca-french/tiny-voca-french.pt \
->   --voice F1 --text "Bonjour ! Ceci est tiny voca, en français." --output bonjour.wav
+> python -m tiny_voca.infer --checkpoint tiny-voca-french/v2f_fr5v_115k.pt \
+>   --voice M1 --text "Bonjour ! Ceci est tiny voca, en français." --output bonjour.wav
 > ```
 >
 > The rest of this page is upstream's README, about the English model.
@@ -157,6 +160,7 @@ Languages and voices:
 - [tiny-voca-es](https://github.com/stdevMac/tiny-voca): Spanish from Spain, with a browser demo.
 - [alpa-es](https://huggingface.co/FranciscoCarlosErra/alpa-es): Rioplatense Spanish.
 - [tiny-voca-fr](https://github.com/DanielSuncost/tiny-voca-fr): French, with a browser demo.
+- [tiny-voca-french](https://huggingface.co/ymelka/tiny-voca-french): French, five voices, trained from scratch on 55.6 hours of speech, with a [browser demo](https://huggingface.co/spaces/ymelka/tiny-voca-french).
 - [tiny-voca-ptbr](https://github.com/SemFence/tiny-voca-ptbr): Brazilian Portuguese, with its own phonemizer.
 - [tiny-voca-ptbr-kokoro](https://github.com/Haple/tiny-voca-ptbr-kokoro): Brazilian Portuguese, with Kokoro's Brazilian voices as the teacher.
 - [tiny-broca](https://huggingface.co/brenorb/tiny-broca): Brazilian Portuguese, two voices, reads letters with no dictionary, with a [browser demo](https://tiny-broca-demo.pages.dev).
@@ -196,6 +200,7 @@ Ports and apps:
 - [tiny-voca GUI](https://github.com/IggyLux/tiny-voca-GUI): a simple local web interface.
 - [TinyVocaTTS](https://github.com/RennexTech/TinyVocaTTS): a one-click Windows interface that can also load the community voices.
 - [Tiny-Voca-Pinokio](https://github.com/PierrunoYT/Tiny-Voca-Pinokio): a one-click launcher for Pinokio.
+- [jobs-recipes/tiny-voca](https://github.com/davanstrien/jobs-recipes/tree/main/tiny-voca): runs the training steps from scratch on Hugging Face Jobs, with results of a tested run and an `AGENTS.md` for coding agents.
 
 Same idea, other sounds:
 

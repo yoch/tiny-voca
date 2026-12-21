@@ -284,7 +284,7 @@
       "expect_ipa_contains": [
         "l œ̃ d i <sp> s ɛ̃ k <sp> ʒ ɑ̃ v j e",
         "m a ʁ d i <sp> k a t ɔ ʁ z <sp> f e v ʁ i e",
-        "m ɛ ʁ k ʁ ə d i <sp> t ʁ w a z <sp> a v ʁ i l",
+        "m ɛ ʁ k ʁ ə d i <sp> t ʁ w a <sp> a v ʁ i l",
         "v ɑ̃ d ʁ ə d i <sp> d u z <sp> s ɛ p t ɑ̃ b ʁ",
         "d i m ɑ̃ ʃ <sp> p ʁ ə m j e <sp> d e s ɑ̃ b ʁ"
       ],
@@ -369,8 +369,8 @@
       "text": "Bâtiment 2 A, porte 3 A, chapitre 2 V, classe 3 W : en 2014 A voté la loi et en 2014 A's, contre 12 V, 2,5 A et 30 W.",
       "expect_sentences": 1,
       "expect_ipa_contains": [
-        "b a t i m ɑ̃ <sp> d ø z <sp> a",
-        "p ɔ ʁ t <sp> t ʁ w a z <sp> a",
+        "b a t i m ɑ̃ <sp> d ø <sp> a",
+        "p ɔ ʁ t <sp> t ʁ w a <sp> a",
         "ʃ a p i t ʁ <sp> d ø <sp> v e",
         "k l a s <sp> t ʁ w a <sp> d u b l ə v e",
         "k a t ɔ ʁ z <sp> a <sp> v o t e",
@@ -498,11 +498,11 @@
       "expect_sentences": 1,
       "expect_ipa_contains": [
         "k y s e ɛ m",
-        "l o s e d e œ",
+        "l o s e d e ø",
         "l a ɛ f p e",
         "ɛ f ɛ m i",
-        "b e s e œ",
-        "l a ɛ n p e œ",
+        "b e s e ø",
+        "l a ɛ n p e ø",
         "l a ɛ ʁ ɛ s",
         "s e ɛ n i",
         "l ə <sp> ɛ s a v e",
@@ -539,7 +539,7 @@
       "expect_ipa_contains": [
         "l a p e i",
         "l y ɛ s b e",
-        "l j ɛ ʁ ɛ m",
+        "l i <sp> ɛ ʁ ɛ m",
         "d e d e ɛ f",
         "l ɔ m",
         "l i v ɛ ʁ",
@@ -604,7 +604,7 @@
       "expect_sentences": 3,
       "expect_ipa_contains": [
         "k ɛ̃ z <sp> d e s ɑ̃ b ʁ .",
-        "t ʁ w a z <sp> a v ʁ i l .",
+        "t ʁ w a <sp> a v ʁ i l .",
         "a v n y <sp> d e",
         "a v n y <sp> d ə <sp> l a"
       ],
@@ -748,6 +748,152 @@
         "ɛ l z <sp> ɛ m"
       ],
       "forbid_ipa": ["p a ʁ ɑ̃ z", "ɑ̃ f ɑ̃ z <sp> ɔ̃"]
+    },
+    {
+      "id": "rules_v4_numerals_pronominal_vs_noun",
+      "category": "liaison_rules",
+      "text": "Lequel des deux a raison ? Les six ont voté, les dix arrivent, les deux à la fois, un ou deux en plus, mais deux amis, deux heures, six euros, dix ans et les deux autres.",
+      "expect_sentences": 2,
+      "expect_ipa_contains": [
+        "d e <sp> d ø <sp> a <sp> ʁ ɛ z ɔ̃",
+        "l e <sp> s i s <sp> ɔ̃",
+        "l e <sp> d i s <sp> a ʁ i v",
+        "l e <sp> d ø <sp> a <sp> l a <sp> f w a",
+        "d ø <sp> ɑ̃ <sp> p l y s",
+        "d ø z <sp> a m i",
+        "d ø z <sp> œ ʁ",
+        "s i z <sp> ø ʁ o",
+        "d i z <sp> ɑ̃",
+        "d ø z <sp> o t ʁ"
+      ],
+      "forbid_ipa": ["d ø z <sp> a <sp> ʁ", "s i z <sp> ɔ̃", "d i z <sp> a ʁ i v", "d ø z <sp> a <sp> l a", "d ø z <sp> ɑ̃"]
+    },
+    {
+      "id": "rules_v4_dates_six_dix_months",
+      "category": "liaison_rules",
+      "text": "Le dix avril, le 10 avril, le 10/04/2024, le 6 octobre, le 20 avril et le 26 août, dans dix ans et 10 euros.",
+      "expect_sentences": 1,
+      "expect_ipa_contains": [
+        "l ə <sp> d i s <sp> a v ʁ i l",
+        "l ə <sp> s i s <sp> ɔ k t ɔ b ʁ",
+        "l ə <sp> v ɛ̃ <sp> a v ʁ i l",
+        "l ə <sp> v ɛ̃ t s i s <sp> u t",
+        "d i z <sp> ɑ̃",
+        "d i z <sp> ø ʁ o"
+      ],
+      "forbid_ipa": ["d i z <sp> a v ʁ i l", "s i z <sp> ɔ k t ɔ b ʁ", "v ɛ̃ t <sp> a v ʁ i l", "v ɛ̃ t s i z <sp> u t"]
+    },
+    {
+      "id": "rules_v4_digit_numerals_pronominal_vs_noun",
+      "category": "liaison_rules",
+      "text": "Les 6 ont voté, les 10 arrivent, les 20 ont voté, les 2 à la fois, lequel des 2 a raison, un ou 2 en plus, mais 2 enfants, 6 euros et 3 heures.",
+      "expect_sentences": 1,
+      "expect_ipa_contains": [
+        "l e <sp> s i s <sp> ɔ̃",
+        "l e <sp> d i s <sp> a ʁ i v",
+        "l e <sp> v ɛ̃ <sp> ɔ̃",
+        "l e <sp> d ø <sp> a <sp> l a <sp> f w a",
+        "d e <sp> d ø <sp> a <sp> ʁ ɛ z ɔ̃",
+        "d ø <sp> ɑ̃ <sp> p l y s",
+        "d ø z <sp> ɑ̃ f ɑ̃",
+        "s i z <sp> ø ʁ o",
+        "t ʁ w a z <sp> œ ʁ"
+      ],
+      "forbid_ipa": ["s i z <sp> ɔ̃", "d i z <sp> a ʁ i v", "v ɛ̃ t <sp> ɔ̃", "d ø z <sp> a <sp> l a", "d ø z <sp> a <sp> ʁ", "d ø z <sp> ɑ̃ <sp> p"]
+    },
+    {
+      "id": "rules_v4_singular_sx_nouns_vs_adjectives",
+      "category": "liaison_rules",
+      "text": "Le repas est prêt, un pays immense, un cas urgent, un mois entier, un bras énorme, mais un gros arbre, un faux ami et un vieux ami.",
+      "expect_sentences": 1,
+      "expect_ipa_contains": [
+        "l ə <sp> ʁ ə p a <sp> ɛ",
+        "œ̃ <sp> p ɛ i <sp> i m ɑ̃ s",
+        "œ̃ <sp> k a <sp> y ʁ ʒ ɑ̃",
+        "œ̃ <sp> m w a <sp> ɑ̃ t j e",
+        "œ̃ <sp> b ʁ a <sp> e n ɔ ʁ m",
+        "ɡ ʁ o z <sp> a ʁ b ʁ",
+        "f o z <sp> a m i",
+        "v j ø z <sp> a m i"
+      ],
+      "forbid_ipa": ["ʁ ə p a z", "p ɛ i z", "k a z <sp> y", "m w a z", "b ʁ a z"]
+    },
+    {
+      "id": "rules_v4_proper_names_and_hors",
+      "category": "liaison_rules",
+      "text": "Sarah Roux a vu Lucas Dubois à Angers aujourd'hui, hors Europe, hors-d'œuvre, hors œuvre et des cheveux roux et bouclés.",
+      "expect_sentences": 1,
+      "expect_ipa_contains": [
+        "s a ʁ a <sp> ʁ u <sp> a",
+        "l y k a <sp> d y b w a <sp> a",
+        "ɑ̃ ʒ e <sp> o ʒ u ʁ d y i",
+        "ɔ ʁ <sp> ø ʁ ɔ p",
+        "ɔ ʁ d œ v ʁ",
+        "ɔ ʁ z <sp> œ v ʁ",
+        "ʁ u <sp> e <sp> b u k l e"
+      ],
+      "forbid_ipa": ["ʁ u z <sp> a", "d y b w a z", "ɑ̃ ʒ e z", "ɔ ʁ z <sp> ø ʁ ɔ p"]
+    },
+    {
+      "id": "rules_v4_presque_quelque_prevocalic_schwa",
+      "category": "liaison_rules",
+      "text": "C'est presque une explosion, presque un remords, presque arrivé, presque tout fini, presque hors de portée, quelque animal, quelque chose et quelques amis.",
+      "expect_sentences": 1,
+      "expect_ipa_contains": [
+        "p ʁ ɛ s k <sp> y n",
+        "p ʁ ɛ s k <sp> œ̃",
+        "p ʁ ɛ s k <sp> a ʁ i v e",
+        "p ʁ ɛ s k ə <sp> t u",
+        "p ʁ ɛ s k ə <sp> ɔ ʁ",
+        "k ɛ l k <sp> a n i m a l",
+        "k ɛ l k ə <sp> ʃ ɔ z",
+        "k ɛ l k ə z <sp> a m i"
+      ],
+      "forbid_ipa": ["p ʁ ɛ s k ə <sp> y n", "p ʁ ɛ s k ə <sp> œ̃", "p ʁ ɛ s k ə <sp> a ʁ", "k ɛ l k ə <sp> a n"]
+    },
+    {
+      "id": "rules_v4_verbs_imperfect_and_first_second_person",
+      "category": "liaison_rules",
+      "text": "Le magasin fermait à dix-sept heures, j'aurais eu le temps, je n'aurais eu aucun doute, j'avais un boulot, tu n'as aucun compte, c'était une école, ils sont arrivés, nous avons eu et vous êtes à Paris.",
+      "expect_sentences": 1,
+      "expect_ipa_contains": [
+        "f ɛ ʁ m ɛ <sp> a",
+        "ʒ o ʁ ɛ <sp> y",
+        "n o ʁ ɛ <sp> y",
+        "ʒ a v ɛ <sp> œ̃",
+        "t y <sp> n a <sp> o k œ̃",
+        "s e t ɛ t <sp> y n",
+        "s ɔ̃ t <sp> a ʁ i v e",
+        "n u z <sp> a v ɔ̃ z <sp> y",
+        "v u z <sp> ɛ t <sp> a <sp> p a ʁ i"
+      ],
+      "forbid_ipa": ["f ɛ ʁ m ɛ t <sp> a", "ʒ o ʁ ɛ z <sp> y", "n o ʁ ɛ z <sp> y", "ʒ a v ɛ z <sp> œ̃", "n a z <sp> o k œ̃"]
+    },
+    {
+      "id": "rules_v4_loanwords_acronyms_and_homographs",
+      "category": "lexicon",
+      "text": "L'UE, une PME, une IRM, les JO, un ton solennel, les parkings, le marketing, le camping, New York, le wifi, les mœurs, les yachts, un homme négligent, l'homme négligent, ils négligent leurs devoirs, les personnes résident à la résidence et un résident permanent.",
+      "expect_sentences": 1,
+      "expect_ipa_contains": [
+        "l y ø",
+        "p e ɛ m ø",
+        "y n <sp> i <sp> ɛ ʁ ɛ m",
+        "l e <sp> ʒ i <sp> o",
+        "s o l a n ɛ l",
+        "l e <sp> p a ʁ k i ŋ",
+        "m a ʁ k e t i ŋ",
+        "k ɑ̃ p i ŋ",
+        "n j u <sp> j ɔ ʁ k",
+        "l ə <sp> w i f i",
+        "l e <sp> m œ ʁ s",
+        "l e <sp> j ɔ t",
+        "œ̃ n <sp> ɔ m <sp> n e ɡ l i ʒ ɑ̃",
+        "l ɔ m <sp> n e ɡ l i ʒ ɑ̃",
+        "i l <sp> n e ɡ l i ʒ",
+        "p ɛ ʁ s ɔ n <sp> ʁ e z i d <sp> a",
+        "œ̃ <sp> ʁ e z i d ɑ̃"
+      ],
+      "forbid_ipa": ["l y œ", "p e ɛ m œ", "j ɛ ʁ ɛ m", "ʒ j o", "s o l ɛ n ɛ l", "p a k i ŋ", "n j u <sp> j ɔ k", "w a j f a j", "j ɔ t s", "l ɔ m <sp> n e ɡ l i ʒ <sp>", "p ɛ ʁ s ɔ n <sp> ʁ e z i d ɑ̃"]
     }
   ]
 }

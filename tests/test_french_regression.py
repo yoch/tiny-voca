@@ -44,7 +44,12 @@ from tiny_voca.text import NothingToPronounce, _expand_french_text, normalize_te
 GOLDEN_PATH = Path(__file__).resolve().parent / "french_golden_cases.json"
 SIMPLE_PATH = Path(__file__).resolve().parent / "french_simple_cases.json"
 E02_PROSODY_PATH = Path(__file__).resolve().parent / "french_e02_prosody_sentences.json"
-DEFAULT_ONNX = Path(__file__).resolve().parents[1] / ".local-runs/p7_refiner/onnx/tiny-voca-fr.onnx"
+import os
+
+DEFAULT_ONNX = Path(os.environ.get(
+    "TINY_VOCA_TEST_ONNX",
+    str(Path(__file__).resolve().parents[1] / ".local-runs/p7_refiner/onnx/tiny-voca-fr.onnx"),
+))
 _WORD_RE = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿŒœ0-9']+")
 
 

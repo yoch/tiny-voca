@@ -117,8 +117,19 @@ function linear(x, count, { weight, bias, shape: [outputs, inputs] }) {
   return y;
 }
 
-function normalize(x, count, { weight, bias }) {
+function normalize(x, count, { weight, bias, rms = false }) {
   const since = now(), width = weight.length, y = floats(x.length);
+  if (rms) {
+    for (let t = 0; t < count; t++) {
+      const row = t * width;
+      let spread = 0;
+      for (let i = 0; i < width; i++) spread += x[row + i] ** 2;
+      const scale = 1 / Math.sqrt(spread / width + 1e-6);
+      for (let i = 0; i < width; i++) y[row + i] = x[row + i] * scale * weight[i];
+    }
+    tick("norm", since);
+    return y;
+  }
   for (let t = 0; t < count; t++) {
     const row = t * width;
     let mean = 0, spread = 0;
@@ -168,22 +179,35 @@ function convolve(x, count, { weight, bias, shape: [outputs, inputs, taps] }) {
   return y;
 }
 
-function depthwise(x, count, { weight, bias, shape: [channels, , taps] }) {
+function depthwise(x, count, { weight, bias, shape: [channels, , taps] }, dilation = 1) {
   const since = now(), y = floats(count * channels), reach = taps >> 1;
-  for (let t = 0; t < count; t++) {
-    const first = Math.max(0, reach - t), end = Math.min(taps, count + reach - t);
-    for (let c = 0; c < channels; c++) {
-      let sum = bias[c];
-      for (let k = first; k < end; k++) sum += weight[c * taps + k] * x[(t + k - reach) * channels + c];
-      y[t * channels + c] = sum;
+  if (dilation === 1) {
+    for (let t = 0; t < count; t++) {
+      const first = Math.max(0, reach - t), end = Math.min(taps, count + reach - t);
+      for (let c = 0; c < channels; c++) {
+        let sum = bias[c];
+        for (let k = first; k < end; k++) sum += weight[c * taps + k] * x[(t + k - reach) * channels + c];
+        y[t * channels + c] = sum;
+      }
+    }
+  } else {
+    for (let t = 0; t < count; t++) {
+      for (let c = 0; c < channels; c++) {
+        let sum = bias[c];
+        for (let k = 0; k < taps; k++) {
+          const pos = t + (k - reach) * dilation;
+          if (pos >= 0 && pos < count) sum += weight[c * taps + k] * x[pos * channels + c];
+        }
+        y[t * channels + c] = sum;
+      }
     }
   }
   tick("convolution", since);
   return y;
 }
 
-function attention(x, count, block, heads, turn) {
-  const channels = block.out.shape[0], width = channels / heads, none = new Float32Array(Math.max(count, width));
+function attention(x, count, block, heads, turn, ropeHalf = false) {
+  const channels = block.out.shape[0], width = channels / heads, half = width >> 1, none = new Float32Array(Math.max(count, width));
   const qkv = linear(x, count, block.qkv);
   const since = now(), mixed = floats(count * channels), scale = 1 / Math.sqrt(width);
   const queries = floats(count * width), keys = floats(count * width), values = floats(width * count);
@@ -191,12 +215,24 @@ function attention(x, count, block, heads, turn) {
     const mark = lent.length;
     for (let t = 0; t < count; t++) {
       const q = t * 3 * channels + h * width, k = q + channels, v = k + channels, row = t * width;
-      for (let i = 0; i < width; i += 2) {
-        const cos = turn[row + i], sin = turn[row + i + 1];
-        queries[row + i] = qkv[q + i] * cos - qkv[q + i + 1] * sin;
-        queries[row + i + 1] = qkv[q + i] * sin + qkv[q + i + 1] * cos;
-        keys[row + i] = qkv[k + i] * cos - qkv[k + i + 1] * sin;
-        keys[row + i + 1] = qkv[k + i] * sin + qkv[k + i + 1] * cos;
+      if (ropeHalf) {
+        for (let j = 0; j < half; j++) {
+          const cos = turn[row + 2 * j], sin = turn[row + 2 * j + 1];
+          const qa = qkv[q + j], qb = qkv[q + j + half];
+          queries[row + j] = qa * cos - qb * sin;
+          queries[row + j + half] = qa * sin + qb * cos;
+          const ka = qkv[k + j], kb = qkv[k + j + half];
+          keys[row + j] = ka * cos - kb * sin;
+          keys[row + j + half] = ka * sin + kb * cos;
+        }
+      } else {
+        for (let i = 0; i < width; i += 2) {
+          const cos = turn[row + i], sin = turn[row + i + 1];
+          queries[row + i] = qkv[q + i] * cos - qkv[q + i + 1] * sin;
+          queries[row + i + 1] = qkv[q + i] * sin + qkv[q + i + 1] * cos;
+          keys[row + i] = qkv[k + i] * cos - qkv[k + i + 1] * sin;
+          keys[row + i + 1] = qkv[k + i] * sin + qkv[k + i + 1] * cos;
+        }
       }
       for (let i = 0; i < width; i++) values[i * count + t] = qkv[v + i];
     }
@@ -221,19 +257,28 @@ function add(x, y) {
   return x;
 }
 
-function transformer(x, count, stack, heads) {
-  const width = stack.norm.weight.length / heads, turn = new Float64Array(count * width);
-  for (let t = 0; t < count; t++) {
-    for (let i = 0; i < width; i += 2) {
-      turn[t * width + i] = Math.cos(t / 10000 ** (i / width));
-      turn[t * width + i + 1] = Math.sin(t / 10000 ** (i / width));
+function transformer(x, count, stack, heads, ropeHalf = false) {
+  let turn = null;
+  if (stack.blocks.some((b) => b.kind !== "convnext")) {
+    const width = stack.norm.weight.length / heads;
+    turn = new Float64Array(count * width);
+    for (let t = 0; t < count; t++) {
+      for (let i = 0; i < width; i += 2) {
+        turn[t * width + i] = Math.cos(t / 10000 ** (i / width));
+        turn[t * width + i + 1] = Math.sin(t / 10000 ** (i / width));
+      }
     }
   }
   for (const block of stack.blocks) {
     const mark = lent.length;
-    add(x, attention(normalize(x, count, block.norm1), count, block, heads, turn));
-    const near = depthwise(normalize(x, count, block.norm2), count, block.depthwise);
-    add(x, linear(gelu(linear(near, count, block.expand)), count, block.project));
+    if (block.kind === "convnext") {
+      const near = depthwise(x, count, block.depthwise, block.dilation);
+      add(x, linear(gelu(linear(normalize(near, count, block.norm), count, block.expand)), count, block.project));
+    } else {
+      add(x, attention(normalize(x, count, block.norm1), count, block, heads, turn, ropeHalf));
+      const near = depthwise(normalize(x, count, block.norm2), count, block.depthwise);
+      add(x, linear(gelu(linear(near, count, block.expand)), count, block.project));
+    }
     giveBack(mark);
   }
   return normalize(x, count, stack.norm);
@@ -246,7 +291,9 @@ function turns(size) {
 }
 
 function fft(re, im) {
-  const size = re.length, table = turns(size);
+  const size = re.length;
+  if (size < 2 || (size & (size - 1)) !== 0) throw new Error(`FFT size must be a power of two >= 2, got ${size}`);
+  const table = turns(size);
   for (let i = 1, j = 0; i < size; i++) {
     let bit = size >> 1;
     for (; j & bit; bit >>= 1) j ^= bit;
@@ -265,10 +312,15 @@ function fft(re, im) {
   }
 }
 
-function filtered(source, size, hop, frames, cepstrum) {
-  const since = now(), half = size / 2;
-  const window = Float64Array.from({ length: size }, (_, n) => 0.5 - 0.5 * Math.cos(2 * Math.PI * n / size));
+// Each window of `length` samples is zero-padded to `length * pad` points (config.filter_pad: linear instead of
+// circular convolution inside the window, as torch.stft with n_fft > win_length). With `mix` = { aperiodic, pulse,
+// noise }, the source and the aperiodic stream are mixed bin by bin (gains over the padded bins) before the response.
+function filtered(source, length, hop, frames, cepstrum, pad = 1, mix = null) {
+  const since = now(), size = length * pad, half = size / 2, margin = (size - length) / 2;
+  const window = Float64Array.from({ length: size }, (_, n) =>
+    n >= margin && n < margin + length ? 0.5 - 0.5 * Math.cos(2 * Math.PI * (n - margin) / length) : 0);
   const re = new Float64Array(size), im = new Float64Array(size), cr = new Float64Array(size), ci = new Float64Array(size);
+  const ar = mix ? new Float64Array(size) : null, ai = mix ? new Float64Array(size) : null;
   const sum = new Float64Array(frames * hop + size), weight = new Float64Array(sum.length);
   for (let f = 0; f < frames; f++) {
     const first = f * hop - half;
@@ -278,6 +330,18 @@ function filtered(source, size, hop, frames, cepstrum) {
       im[n] = 0;
     }
     fft(re, im);
+    if (mix) {
+      for (let n = 0; n < size; n++) {
+        const at = first + n;
+        ar[n] = at >= 0 && at < mix.aperiodic.length ? mix.aperiodic[at] * window[n] : 0;
+        ai[n] = 0;
+      }
+      fft(ar, ai);
+      for (let k = 0; k <= half; k++) {
+        re[k] = re[k] * mix.pulse[k] + ar[k] * mix.noise[k];
+        im[k] = im[k] * mix.pulse[k] + ai[k] * mix.noise[k];
+      }
+    }
     cr.fill(0); ci.fill(0);
     cepstrum(f, cr);
     fft(cr, ci);
@@ -344,120 +408,414 @@ const clamp = (x, low, high) => Math.min(Math.max(x, low), high);
 const lifter = (n) => (n === 0 ? 2 : 1 / (1 + n / 4));
 
 const VOWELS = ["ə", "ɐ", "ɚ", "ᵻ", "ɪ", "i", "iː", "ɛ", "æ", "ʌ", "ɑː", "ɔ", "ɔː", "ʊ", "uː", "ɜː", "eɪ", "aɪ", "ɔɪ", "oʊ",
-                "aʊ", "iə", "oː", "ɑːɹ", "ɔːɹ", "oːɹ", "ɪɹ", "ɛɹ", "ʊɹ", "aɪɚ", "aɪə", "əl", "n̩"];
+                "aʊ", "iə", "oː", "ɑːɹ", "ɔːɹ", "oːɹ", "ɪɹ", "ɛɹ", "ʊɹ", "aɪɚ", "aɪə", "əl", "n̩",
+                "y", "u", "e", "ø", "o", "œ", "a", "ɛ̃", "œ̃", "ɔ̃", "ɑ̃"];
 const PAUSES = ["<pad>", "<bos>", "<eos>", "<sp>", ",", ".", "?", "!", ";", ":", '"', "'", "(", ")", "—", "…"];
+
+function parseBlockSpec(spec) {
+  if (!spec || spec === "attn") return { kind: "attn", dilation: 1 };
+  if (spec === "convnext") return { kind: "convnext", dilation: 1 };
+  if (typeof spec === "string" && spec.startsWith("convnext:")) {
+    const dilation = Number(spec.slice("convnext:".length));
+    if (Number.isInteger(dilation) && dilation >= 1) return { kind: "convnext", dilation };
+  }
+  throw new Error(`invalid block spec: ${spec}`);
+}
 
 export class TinyVoca {
   constructor(file) {
     const settings = JSON.parse(new TextDecoder().decode(file.files["config.json"]));
     const c = this.config = settings.model;
+    if (c.norm_type && c.norm_type !== "layernorm" && c.norm_type !== "rmsnorm") {
+      throw new Error(`unsupported norm_type: ${c.norm_type}`);
+    }
+    if (c.rope_layout && c.rope_layout !== "interleaved" && c.rope_layout !== "half") {
+      throw new Error(`unsupported rope_layout: ${c.rope_layout}`);
+    }
+    if (c.harmonic_mode && c.harmonic_mode !== "cepstral" && c.harmonic_mode !== "cepstral_phase"
+        && c.harmonic_mode !== "pulse_vocos" && c.harmonic_mode !== "cepstral_phase_subband") {
+      throw new Error(`unsupported harmonic_mode: ${c.harmonic_mode}`);
+    }
+    if (c.harmonic_fir_taps > 0 && c.harmonic_mode && c.harmonic_mode !== "cepstral") {
+      throw new Error("harmonic_fir_taps cannot be combined with spectral-FIR harmonic modes");
+    }
     this.voices = c.speakers;
     this.symbols = Object.entries(settings.vocab).sort((a, b) => a[1] - b[1]).map(([symbol]) => symbol);
     this.isVowel = this.symbols.map((symbol) => VOWELS.includes(symbol));
     this.isPause = this.symbols.map((symbol) => PAUSES.includes(symbol));
+    this.spId = this.symbols.indexOf("<sp>");
 
-    const tensor = (name) => file.tensors["model/" + name];
-    const layer = (name) => ({ weight: tensor(name + ".weight").data, bias: tensor(name + ".bias").data, shape: tensor(name + ".weight").shape });
-    const stack = (name, layers) => ({
-      norm: layer(name + ".norm"),
-      blocks: Array.from({ length: layers }, (_, i) => {
-        const at = `${name}.blocks.${i}.`;
-        return { norm1: layer(at + "norm1"), qkv: layer(at + "attention.qkv"), out: layer(at + "attention.out"), norm2: layer(at + "norm2"),
-                 depthwise: layer(at + "depthwise"), expand: layer(at + "expand"), project: layer(at + "project") };
-      }),
-    });
+    const rms = (c.norm_type || "layernorm") === "rmsnorm";
+    const tensor = (name) => {
+      const found = file.tensors["model/" + name];
+      if (!found) throw new Error(`missing tensor: model/${name}`);
+      return found;
+    };
+    const layer = (name) => {
+      const w = tensor(name + ".weight"), b = tensor(name + ".bias");
+      return { weight: w.data, bias: b.data, shape: w.shape };
+    };
+    const normLayer = (name) => {
+      const w = tensor(name + ".weight");
+      if (rms) return { weight: w.data, bias: null, shape: w.shape, rms: true };
+      const b = tensor(name + ".bias");
+      return { weight: w.data, bias: b.data, shape: w.shape, rms: false };
+    };
+    const stack = (name, layers, specs) => {
+      const list = specs && specs.length ? specs : Array(layers).fill("attn");
+      return {
+        norm: normLayer(name + ".norm"),
+        blocks: list.map((spec, i) => {
+          const at = `${name}.blocks.${i}.`, { kind, dilation } = parseBlockSpec(spec);
+          if (kind === "convnext") {
+            return { kind, dilation, depthwise: layer(at + "depthwise"), norm: normLayer(at + "norm"),
+                     expand: layer(at + "expand"), project: layer(at + "project") };
+          }
+          return { kind: "attn", dilation: 1, norm1: normLayer(at + "norm1"), qkv: layer(at + "attention.qkv"),
+                   out: layer(at + "attention.out"), norm2: normLayer(at + "norm2"),
+                   depthwise: layer(at + "depthwise"), expand: layer(at + "expand"), project: layer(at + "project") };
+        }),
+      };
+    };
     this.tokens = tensor("tokens.weight").data;
     this.stress = tensor("stress.weight").data;
     this.voiceRows = tensor("voices.weight").data;
     this.frameVoices = tensor("frame_voices.weight").data;
-    this.encoder = stack("encoder", c.encoder_layers);
-    this.duration = { conv1: layer("duration.conv1"), norm1: layer("duration.norm1"), conv2: layer("duration.conv2"),
-                      norm2: layer("duration.norm2"), out: layer("duration.out") };
+    this.encoder = stack("encoder", c.encoder_layers, c.encoder_blocks);
+    this.duration = c.duration_separable
+      ? { separable: true, dw1: layer("duration.dw1"), conv1: layer("duration.conv1"), norm1: normLayer("duration.norm1"),
+          dw2: layer("duration.dw2"), conv2: layer("duration.conv2"), norm2: normLayer("duration.norm2"), out: layer("duration.out") }
+      : { separable: false, conv1: layer("duration.conv1"), norm1: normLayer("duration.norm1"),
+          conv2: layer("duration.conv2"), norm2: normLayer("duration.norm2"), out: layer("duration.out") };
+    const fc = c.frame_channels || c.channels;
+    this.bridge = fc !== c.channels ? layer("bridge") : null;
     this.framePosition = layer("frame_position");
-    this.prosodyStack = stack("prosody_stack", c.prosody_layers);
+    this.prosodyStack = stack("prosody_stack", c.prosody_layers, c.prosody_blocks);
     this.prosodyHead = layer("prosody_head");
     this.prosodyProjection = layer("prosody_projection");
-    this.acousticStack = stack("acoustic_stack", c.acoustic_layers);
+    this.acousticStack = stack("acoustic_stack", c.acoustic_layers, c.acoustic_blocks);
     this.harmonic = layer("vocoder.harmonic");
     this.noise = layer("vocoder.noise");
   }
 
-  synthesize(ids, stress, { voice = 0, speed = 1, pitchShift = 0, pitchRange = 1, seed = 0, noise = null } = {}) {
-    const c = this.config, width = c.channels, count = ids.length;
+  synthesize(ids, stress, { voice = 0, speed = 1, pitchShift = 0, pitchRange = 1, spPauseThreshold = 0.5, seed = 0, noise = null } = {}) {
+    const c = this.config, width = c.channels, fc = c.frame_channels || width, fHeads = c.frame_heads || c.heads;
+    const ropeHalf = c.rope_layout === "half", count = ids.length;
     if (typeof voice === "string") voice = this.voices.indexOf(voice);
     if (count < 1 || count > c.max_tokens || stress.length !== count || !(voice >= 0 && voice < this.voices.length)) {
       throw new Error("expected 1 to max_tokens phoneme ids, as many stress values, and a known voice");
     }
+    for (let n = 0; n < count; n++) {
+      if (!Number.isInteger(ids[n]) || ids[n] < 0 || ids[n] >= c.vocab_size) {
+        throw new Error(`phoneme id out of range at ${n}: ${ids[n]} (vocab_size=${c.vocab_size})`);
+      }
+      if (!Number.isInteger(stress[n]) || stress[n] < 0 || stress[n] > 2) {
+        throw new Error(`stress value out of range at ${n}: ${stress[n]}`);
+      }
+    }
 
     lent = [];
     spare = new Map();
-    let x = new Float32Array(count * width);
-    for (let n = 0; n < count; n++) {
-      for (let i = 0; i < width; i++) {
-        x[n * width + i] = this.tokens[ids[n] * width + i] + this.stress[stress[n] * width + i] + this.voiceRows[voice * width + i];
+    try {
+      let x = new Float32Array(count * width);
+      for (let n = 0; n < count; n++) {
+        for (let i = 0; i < width; i++) {
+          x[n * width + i] = this.tokens[ids[n] * width + i] + this.stress[stress[n] * width + i] + this.voiceRows[voice * width + i];
+        }
+      }
+      const hidden = transformer(x, count, this.encoder, c.heads, ropeHalf);
+
+      const d = this.duration;
+      if (d.separable) {
+        x = normalize(gelu(convolve(depthwise(hidden, count, d.dw1), count, d.conv1)), count, d.norm1);
+        x = linear(normalize(gelu(convolve(depthwise(x, count, d.dw2), count, d.conv2)), count, d.norm2), count, d.out);
+      } else {
+        x = normalize(gelu(convolve(hidden, count, d.conv1)), count, d.norm1);
+        x = linear(normalize(gelu(convolve(x, count, d.conv2)), count, d.norm2), count, d.out);
+      }
+      const spLogit = spPauseThreshold === 0.5 ? 0
+        : spPauseThreshold >= 1 ? 1e9 : spPauseThreshold <= 0 ? -1e9
+        : Math.fround(Math.log(spPauseThreshold / (1 - spPauseThreshold)));
+      const durations = new Int32Array(count);
+      let frames = 0;
+      for (let n = 0; n < count; n++) {
+        const length = Math.fround(Math.expm1(clamp(x[2 * n], 0, Math.fround(Math.log1p(400)))));
+        const threshold = ids[n] === this.spId ? spLogit : 0;
+        const present = !this.isPause[ids[n]] || x[2 * n + 1] > threshold;
+        frames += durations[n] = present ? Math.max(roundEven(Math.fround(length / Math.fround(speed))), 1) : 0;
+      }
+      if (!(frames >= 1 && frames <= c.max_frames)) throw new Error("the utterance is too long or empty: split the text");
+
+      const source = this.bridge ? linear(hidden, count, this.bridge) : hidden;
+      const owner = new Int32Array(frames), place = new Float32Array(frames * 3);
+      for (let n = 0, t = 0; n < count; n++) {
+        for (let k = 0; k < durations[n]; k++, t++) {
+          owner[t] = n;
+          place.set([(k + 0.5) / durations[n], 1 - (k + 0.5) / durations[n], Math.log1p(durations[n]) / 4], 3 * t);
+        }
+      }
+      x = linear(place, frames, this.framePosition);
+      for (let t = 0; t < frames; t++) {
+        for (let i = 0; i < fc; i++) x[t * fc + i] += source[owner[t] * fc + i] + this.frameVoices[voice * fc + i];
+      }
+
+      const melody = transformer(x, frames, this.prosodyStack, fHeads, ropeHalf);
+      const prosody = linear(melody, frames, this.prosodyHead);
+      let voicedSum = 0, voicedCount = 0;
+      for (let t = 0; t < frames; t++) {
+        if (this.isVowel[ids[owner[t]]]) prosody[3 * t + 1] = Math.max(prosody[3 * t + 1], 2);
+        if (prosody[3 * t + 1] > 0) { voicedSum += prosody[3 * t]; voicedCount++; }
+      }
+      const mean = voicedSum / Math.max(voicedCount, 1), f0 = new Float32Array(frames), told = new Float32Array(frames * 3);
+      for (let t = 0; t < frames; t++) {
+        const pitch = pitchRange === 1 ? prosody[3 * t] : mean + (prosody[3 * t] - mean) * pitchRange;
+        told.set([clamp(pitch, -2, 1.5), prosody[3 * t + 1] > 0 ? 1 : 0, clamp(prosody[3 * t + 2], -4.5, 3)], 3 * t);
+        f0[t] = clamp(c.pitch_reference_hz * Math.exp(pitch + pitchShift), c.f0_min, c.f0_max);
+      }
+
+      const acoustic = transformer(add(linear(told, frames, this.prosodyProjection), melody), frames, this.acousticStack, fHeads, ropeHalf);
+
+      const h = linear(acoustic, frames, this.harmonic), g = linear(acoustic, frames, this.noise);
+      const audio = vocode(c, h, g, f0, frames, noise || gaussianNoise(frames * c.hop, seed), voice);
+      return { audio, durations, f0 };
+    } finally {
+      lent = [];
+      spare = new Map();
+    }
+  }
+}
+
+function filteredFir(source, subHop, nFft, subFrames, anti, fillFir, mix = null) {
+  const since = now(), win = 2 * subHop, half = nFft / 2;
+  const window = Float64Array.from({ length: win }, (_, n) => 0.5 - 0.5 * Math.cos(2 * Math.PI * n / win));
+  const re = new Float64Array(nFft), im = new Float64Array(nFft), hr = new Float64Array(nFft), hi = new Float64Array(nFft);
+  const ar = mix ? new Float64Array(nFft) : null, ai = mix ? new Float64Array(nFft) : null;
+  const sum = new Float64Array((subFrames - 1) * subHop + nFft);
+  for (let f = 0; f < subFrames; f++) {
+    const first = f * subHop - subHop;
+    re.fill(0); im.fill(0);
+    for (let n = 0; n < win; n++) {
+      const at = first + n;
+      re[n] = at >= 0 && at < source.length ? source[at] * window[n] : 0;
+    }
+    fft(re, im);
+    if (mix) {
+      ar.fill(0); ai.fill(0);
+      for (let n = 0; n < win; n++) {
+        const at = first + n;
+        ar[n] = at >= 0 && at < mix.aperiodic.length ? mix.aperiodic[at] * window[n] : 0;
+      }
+      fft(ar, ai);
+      for (let k = 0; k <= half; k++) {
+        re[k] = re[k] * mix.pulse[k] + ar[k] * mix.noise[k];
+        im[k] = im[k] * mix.pulse[k] + ai[k] * mix.noise[k];
       }
     }
-    const hidden = transformer(x, count, this.encoder, c.heads);
-
-    const d = this.duration;
-    x = normalize(gelu(convolve(hidden, count, d.conv1)), count, d.norm1);
-    x = linear(normalize(gelu(convolve(x, count, d.conv2)), count, d.norm2), count, d.out);
-    const durations = new Int32Array(count);
-    let frames = 0;
-    for (let n = 0; n < count; n++) {
-      const length = Math.fround(Math.expm1(clamp(x[2 * n], 0, Math.log1p(400))));
-      const present = !this.isPause[ids[n]] || x[2 * n + 1] > 0;
-      frames += durations[n] = present ? Math.max(roundEven(length / speed), 1) : 0;
+    hr.fill(0); hi.fill(0);
+    fillFir(f, hr);
+    fft(hr, hi);
+    for (let k = 0; k <= half; k++) {
+      const a = re[k], b = im[k], c = hr[k], d = hi[k];
+      re[k] = a * c - b * d;
+      im[k] = -(a * d + b * c);
+      if (k > 0 && k < half) { re[nFft - k] = re[k]; im[nFft - k] = -im[k]; }
     }
-    if (frames < 1 || frames > c.max_frames) throw new Error("the utterance is too long or empty: split the text");
+    fft(re, im);
+    for (let n = 0; n < nFft; n++) sum[f * subHop + n] += re[n] / nFft;
+  }
+  const out = new Float32Array(source.length), crop = subHop + anti;
+  for (let n = 0; n < out.length; n++) out[n] = sum[n + crop];
+  tick("filters", since);
+  return out;
+}
 
-    const owner = new Int32Array(frames), place = new Float32Array(frames * 3);
-    for (let n = 0, t = 0; n < count; n++) {
-      for (let k = 0; k < durations[n]; k++, t++) {
-        owner[t] = n;
-        place.set([(k + 0.5) / durations[n], 1 - (k + 0.5) / durations[n], Math.log1p(durations[n]) / 4], 3 * t);
+// Source-filter synthesis from the two head outputs: h [frames, cep_causal + cep_anti + hop / synth_hop] (or
+// [frames, harmonic_fir_taps] when harmonic_fir_taps > 0) and g [frames, noise_cep + hop / noise_hop],
+// f0 [frames] in Hz, noise [frames * hop]. Honours config.filter_pad and the fixed per-speaker config.aperiodicity table.
+export function vocode(c, h, g, f0, frames, noise, voice = 0) {
+  if (c.aperiodicity_bands && c.aperiodicity_bands.length) throw new Error("learned aperiodicity bands are not supported");
+  if ((c.harmonic_mask_order ?? -1) >= 0) throw new Error("the glottal-phase harmonic mask is not supported");
+  const samples = frames * c.hop, pad = c.filter_pad || 1;
+  const hSteps = c.hop / c.synth_hop, hSize = c.synth_fft * pad;
+  let mix = null;
+  if (c.aperiodicity && c.aperiodicity.length) {
+    const [cutoff, share] = c.aperiodicity[voice], bins = hSize / 2 + 1;
+    const pulse = new Float64Array(bins), aperiodic = new Float64Array(bins);
+    for (let k = 0; k < bins; k++) {
+      const frequency = Math.fround(k * (c.sample_rate / 2) / (bins - 1));
+      const part = Math.fround(share * clamp((frequency - (cutoff - 500)) / 500, 0, 1));
+      pulse[k] = Math.fround(Math.sqrt(Math.fround(1 - part)));
+      aperiodic[k] = Math.fround(Math.sqrt(part));
+    }
+    const reversed = new Float32Array(samples);
+    for (let n = 0; n < samples; n++) reversed[n] = noise[samples - 1 - n];
+    mix = { aperiodic: reversed, pulse, noise: aperiodic };
+  }
+  const pulses = pulseTrain(f0, c.hop, c.sample_rate, c.harmonic_limit);
+  const hasSpectralMode = c.harmonic_mode === "cepstral_phase" || c.harmonic_mode === "pulse_vocos" || c.harmonic_mode === "cepstral_phase_subband";
+  if (c.harmonic_fir_taps > 0 && hasSpectralMode) {
+    throw new Error("harmonic_fir_taps cannot be combined with spectral-FIR harmonic modes");
+  }
+  let voicedPart;
+  if (c.harmonic_fir_taps > 0) {
+    if (mix) throw new Error("aperiodicity cannot be combined with harmonic_fir_taps");
+    const L = c.harmonic_fir_taps, anti = c.harmonic_fir_anti ?? 96;
+    const edge = Math.min(16, Math.floor(L / 8));
+    const taper = Float64Array.from({ length: L }, (_, i) => {
+      if (i < edge) return 0.5 * (1 - Math.cos(Math.PI * (i + 0.5) / edge));
+      if (i >= L - edge) return 0.5 * (1 - Math.cos(Math.PI * (L - 1 - i + 0.5) / edge));
+      return 1;
+    });
+    voicedPart = filteredFir(pulses, c.synth_hop, hSize, hSteps * frames + 1, anti, (f, fir) => {
+      const sub = Math.min(f, hSteps * frames - 1), here = Math.floor(sub / hSteps), next = Math.min(Math.floor((sub + 1) / hSteps), frames - 1);
+      for (let i = 0; i < L; i++) fir[i] = 0.5 * (h[here * L + i] + h[next * L + i]) * taper[i];
+    });
+  } else if (hasSpectralMode) {
+    if (mix) throw new Error("aperiodicity cannot be combined with spectral-FIR harmonic modes");
+    const D = c.synth_fft, bins = D / 2 + 1, convFft = c.harmonic_conv_fft || 2 * D;
+    if (D < 64 || (D & (D - 1)) !== 0 || D % 4 !== 0) throw new Error(`invalid synth_fft for spectral-FIR: ${D}`);
+    const anti = (3 * D) / 4, qtr = D / 4, half = D / 2, L = 2 * anti + 1;
+    if (convFft < 2 * D || (convFft & (convFft - 1)) !== 0 || 2 * c.synth_hop + L - 1 > convFft) {
+      throw new Error(`invalid harmonic_conv_fft for spectral-FIR: ${convFft}`);
+    }
+    const taper = new Float64Array(L), wrapIdx = new Int32Array(L);
+    for (let i = 0; i < L; i++) {
+      const n = i - anti, an = Math.abs(n);
+      taper[i] = an <= qtr ? 1 : 0.5 + 0.5 * Math.cos(Math.PI * (an - qtr) / half);
+      wrapIdx[i] = ((n % D) + D) % D;
+    }
+    const hermW = new Float64Array(bins);
+    for (let k = 0; k < bins; k++) hermW[k] = (k === 0 || k === bins - 1) ? 1 / D : 2 / D;
+    const mBuf = new Float64Array(bins), phiBuf = new Float64Array(bins), rawMag = new Float64Array(bins);
+    const qRe = new Float64Array(D), qIm = new Float64Array(D);
+
+    let modeSetup;
+    if (c.harmonic_mode === "cepstral_phase" || c.harmonic_mode === "cepstral_phase_subband") {
+      if (c.cep_causal < 2) throw new Error(`cepstral_phase requires cep_causal >= 2: ${c.cep_causal}`);
+      const order = c.cep_causal - 1, bEnd = 2 * order + 1 + hSteps;
+      const hasSub = c.harmonic_mode === "cepstral_phase_subband";
+      let lo = 0, hi = -1, bandK = 0, mask = null, uEnd = bEnd, hw = bEnd;
+      if (hasSub) {
+        const band = c.vocos_band || [8, 42];
+        if (!Array.isArray(band) || band.length !== 2) throw new Error(`invalid vocos_band: ${band}`);
+        [lo, hi] = band;
+        if (!Number.isInteger(lo) || !Number.isInteger(hi) || lo < 1 || hi > bins - 2 || hi - lo + 1 < 5) {
+          throw new Error(`vocos_band out of range: [${lo}, ${hi}]`);
+        }
+        bandK = hi - lo + 1;
+        mask = new Float64Array(bandK).fill(1);
+        mask[0] = 0.25; mask[1] = 0.75; mask[bandK - 2] = 0.75; mask[bandK - 1] = 0.25;
+        uEnd = bEnd + hSteps * bandK;
+        hw = uEnd + hSteps * bandK;
       }
-    }
-    x = linear(place, frames, this.framePosition);
-    for (let t = 0; t < frames; t++) {
-      for (let i = 0; i < width; i++) x[t * width + i] += hidden[owner[t] * width + i] + this.frameVoices[voice * width + i];
+      if (h.length !== frames * hw) throw new Error(`${c.harmonic_mode} head width mismatch: got ${h.length}, expected ${frames * hw}`);
+      const cosB = new Float64Array(order * bins), sinMinB = new Float64Array(order * bins), sinFreeB = new Float64Array(order * bins);
+      for (let qi = 0; qi < order; qi++) {
+        const q = qi + 1, lq = 1 / (1 + q / 4), rq = 1 / (1 + q / 16);
+        for (let k = 0; k < bins; k++) {
+          const ang = (2 * Math.PI * q * k) / D;
+          cosB[qi * bins + k] = lq * Math.cos(ang);
+          sinMinB[qi * bins + k] = (k === 0 || k === bins - 1) ? 0 : -lq * Math.sin(ang);
+          sinFreeB[qi * bins + k] = (k === 0 || k === bins - 1) ? 0 : rq * Math.sin(ang);
+        }
+      }
+      modeSetup = (sub, here, next, alpha) => {
+        const offH = here * hw, offN = next * hw, j = sub % hSteps;
+        mBuf.fill(0); phiBuf.fill(0);
+        const phiFree = new Float64Array(bins);
+        for (let qi = 0; qi < order; qi++) {
+          const cv = (1 - alpha) * h[offH + qi] + alpha * h[offN + qi];
+          const dv = (1 - alpha) * h[offH + order + qi] + alpha * h[offN + order + qi];
+          const row = qi * bins;
+          for (let k = 0; k < bins; k++) {
+            mBuf[k] += cv * cosB[row + k];
+            phiBuf[k] += cv * sinMinB[row + k];
+            phiFree[k] += dv * sinFreeB[row + k];
+          }
+        }
+        if (hasSub) {
+          const uOff = offH + bEnd + j * bandK, vOff = offH + uEnd + j * bandK;
+          for (let bi = 0; bi < bandK; bi++) mBuf[lo + bi] += Math.LN2 * mask[bi] * Math.tanh(h[uOff + bi]);
+          for (let k = 1; k < bins - 1; k++) {
+            let arg = phiFree[k] / Math.PI;
+            if (k >= lo && k <= hi) arg += 0.5 * mask[k - lo] * Math.tanh(h[vOff + (k - lo)]);
+            phiBuf[k] += Math.PI * Math.tanh(arg);
+          }
+        } else {
+          for (let k = 1; k < bins - 1; k++) phiBuf[k] += Math.PI * Math.tanh(phiFree[k] / Math.PI);
+        }
+        phiBuf[0] = 0; phiBuf[bins - 1] = 0;
+        const aVal = (1 - alpha) * h[offH + 2 * order] + alpha * h[offN + 2 * order];
+        const bVal = h[offH + 2 * order + 1 + j];
+        return clamp(-3 + 2 * aVal + bVal, -16, 2);
+      };
+    } else {
+      const band = c.vocos_band || [8, 42];
+      if (!Array.isArray(band) || band.length !== 2) throw new Error(`invalid vocos_band: ${band}`);
+      const [lo, hi] = band;
+      if (!Number.isInteger(lo) || !Number.isInteger(hi) || lo < 1 || hi > bins - 2 || hi - lo + 1 < 5) {
+        throw new Error(`vocos_band out of range: [${lo}, ${hi}]`);
+      }
+      const bandK = hi - lo + 1;
+      const pEnd = bins + (bins - 2), bEnd = pEnd + 1 + hSteps, uEnd = bEnd + hSteps * bandK, hw = uEnd + hSteps * bandK;
+      if (h.length !== frames * hw) throw new Error(`pulse_vocos head width mismatch: got ${h.length}, expected ${frames * hw}`);
+      const mask = new Float64Array(bandK).fill(1);
+      mask[0] = 0.25; mask[1] = 0.75; mask[bandK - 2] = 0.75; mask[bandK - 1] = 0.25;
+      modeSetup = (sub, here, next, alpha) => {
+        const offH = here * hw, offN = next * hw, j = sub % hSteps;
+        for (let k = 0; k < bins; k++) mBuf[k] = (1 - alpha) * h[offH + k] + alpha * h[offN + k];
+        const uOff = offH + bEnd + j * bandK, vOff = offH + uEnd + j * bandK;
+        for (let bi = 0; bi < bandK; bi++) mBuf[lo + bi] += Math.LN2 * mask[bi] * Math.tanh(h[uOff + bi]);
+        phiBuf[0] = 0; phiBuf[bins - 1] = 0;
+        for (let k = 1; k < bins - 1; k++) {
+          let pv = (1 - alpha) * h[offH + bins + k - 1] + alpha * h[offN + bins + k - 1];
+          if (k >= lo && k <= hi) pv += 0.5 * mask[k - lo] * Math.tanh(h[vOff + (k - lo)]);
+          phiBuf[k] = Math.PI * Math.tanh(pv);
+        }
+        const aVal = (1 - alpha) * h[offH + pEnd] + alpha * h[offN + pEnd];
+        const bVal = h[offH + pEnd + 1 + j];
+        return clamp(-3 + 2 * aVal + bVal, -16, 2);
+      };
     }
 
-    const melody = transformer(x, frames, this.prosodyStack, c.heads);
-    const prosody = linear(melody, frames, this.prosodyHead);
-    let voicedSum = 0, voicedCount = 0;
-    for (let t = 0; t < frames; t++) {
-      if (this.isVowel[ids[owner[t]]]) prosody[3 * t + 1] = Math.max(prosody[3 * t + 1], 2);
-      if (prosody[3 * t + 1] > 0) { voicedSum += prosody[3 * t]; voicedCount++; }
-    }
-    const mean = voicedSum / Math.max(voicedCount, 1), f0 = new Float32Array(frames), told = new Float32Array(frames * 3);
-    for (let t = 0; t < frames; t++) {
-      const pitch = pitchRange === 1 ? prosody[3 * t] : mean + (prosody[3 * t] - mean) * pitchRange;
-      told.set([clamp(pitch, -2, 1.5), prosody[3 * t + 1] > 0 ? 1 : 0, clamp(prosody[3 * t + 2], -4.5, 3)], 3 * t);
-      f0[t] = clamp(c.pitch_reference_hz * Math.exp(pitch + pitchShift), c.f0_min, c.f0_max);
-    }
-
-    const acoustic = transformer(add(linear(told, frames, this.prosodyProjection), melody), frames, this.acousticStack, c.heads);
-
-    const samples = frames * c.hop;
-    const h = linear(acoustic, frames, this.harmonic), hw = this.harmonic.shape[0], hSteps = c.hop / c.synth_hop;
-    const voicedPart = filtered(pulseTrain(f0, c.hop, c.sample_rate, c.harmonic_limit), c.synth_fft, c.synth_hop, hSteps * frames + 3, (f, cepstrum) => {
+    voicedPart = filteredFir(pulses, c.synth_hop, convFft, hSteps * frames + 1, anti, (f, fir) => {
+      const sub = Math.min(f, hSteps * frames - 1), here = Math.floor(sub / hSteps);
+      const next = Math.min(here + 1, frames - 1), alpha = (sub % hSteps) / hSteps;
+      const gS = modeSetup(sub, here, next, alpha);
+      let rmsSq = 0;
+      for (let k = 0; k < bins; k++) {
+        const r = Math.exp(clamp(mBuf[k], -10, 6));
+        rawMag[k] = r;
+        rmsSq += r * r * hermW[k];
+      }
+      const scale = Math.exp(gS) / Math.sqrt(Math.max(rmsSq, 1e-12));
+      qRe.fill(0); qIm.fill(0);
+      for (let k = 0; k < bins; k++) {
+        const mag = scale * rawMag[k];
+        const hr = mag * Math.cos(phiBuf[k]), hi = mag * Math.sin(phiBuf[k]);
+        qRe[k] = hr; qIm[k] = -hi;
+        if (k > 0 && k < bins - 1) { qRe[D - k] = hr; qIm[D - k] = hi; }
+      }
+      fft(qRe, qIm);
+      for (let i = 0; i < L; i++) fir[i] = (qRe[wrapIdx[i]] / D) * taper[i];
+    });
+  } else {
+    const hw = c.cep_causal + c.cep_anti + hSteps;
+    voicedPart = filtered(pulses, c.synth_fft, c.synth_hop, hSteps * frames + 3, (f, cepstrum) => {
       const sub = Math.min(f, hSteps * frames - 1), here = Math.floor(sub / hSteps), next = Math.min(Math.floor((sub + 1) / hSteps), frames - 1);
       for (let i = 0; i < c.cep_causal; i++) cepstrum[i] = 0.5 * (h[here * hw + i] + h[next * hw + i]) * lifter(i);
       for (let i = 0; i < c.cep_anti; i++) {
         const at = c.cep_causal + i;
-        cepstrum[c.synth_fft - 1 - i] = 0.5 * (h[here * hw + at] + h[next * hw + at]) * lifter(i + 1);
+        cepstrum[hSize - 1 - i] = 0.5 * (h[here * hw + at] + h[next * hw + at]) * lifter(i + 1);
       }
       cepstrum[0] += h[here * hw + c.cep_causal + c.cep_anti + sub % hSteps];
-    });
-    const g = linear(acoustic, frames, this.noise), gw = this.noise.shape[0], gSteps = c.hop / c.noise_hop;
-    const noisePart = filtered(noise || gaussianNoise(samples, seed), c.noise_fft, c.noise_hop, gSteps * frames + 3, (f, cepstrum) => {
-      const sub = Math.min(f, gSteps * frames - 1), here = Math.floor(sub / gSteps);
-      for (let i = 0; i < c.noise_cep; i++) cepstrum[i] = g[here * gw + i] * lifter(i);
-      cepstrum[0] += g[here * gw + c.noise_cep + sub % gSteps];
-    });
-    lent = [];
-    spare = new Map();
-    return { audio: add(voicedPart, noisePart), durations, f0 };
+    }, pad, mix);
   }
+  const gw = c.noise_cep + c.hop / c.noise_hop, gSteps = c.hop / c.noise_hop;
+  const noisePart = filtered(noise.subarray(0, samples), c.noise_fft, c.noise_hop, gSteps * frames + 3, (f, cepstrum) => {
+    const sub = Math.min(f, gSteps * frames - 1), here = Math.floor(sub / gSteps);
+    for (let i = 0; i < c.noise_cep; i++) cepstrum[i] = g[here * gw + i] * lifter(i);
+    cepstrum[0] += g[here * gw + c.noise_cep + sub % gSteps];
+  }, pad);
+  return add(voicedPart, noisePart);
 }
