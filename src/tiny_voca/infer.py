@@ -4,9 +4,21 @@ from pathlib import Path
 import re
 import torch
 from .config import CHECKPOINT_FORMAT, Config
+from .g2p_fr import prepare_french_structure_for_g2p
 from .model import TinyVoca, UtteranceTooLong
 from .prosody_fr import load_prosody_refiner, prepare_french_structure, prepare_french_tts_text, synthesize_with_refiner
-from .text import FRONTEND_VARIABLE, FRONTENDS, NothingToPronounce, frontend_fingerprint, phonemize, set_frontend
+from .text import (
+    FRONTEND_VARIABLE,
+    FRONTENDS,
+    G2P_PATH_VARIABLE,
+    NothingToPronounce,
+    _get_neural_g2p,
+    frontend,
+    frontend_fingerprint,
+    phonemize,
+    set_frontend,
+    set_neural_g2p,
+)
 
 # The loudest sample of the audio that ``speak_text`` and the command return.
 PEAK = 0.99
@@ -131,8 +143,12 @@ def speak(model, text, voice, speed=1.0, pitch_shift=0.0, seed=0, pitch_range=1.
     Same front end as training. The audio is the model's output as it is and
     can peak above 1.0 (see ``limit_peak``). ``speak_text`` reads text of any
     length."""
-    clean = prepare_french_tts_text(text) if prepare_text else text
-    phones = phonemize(clean)
+    if frontend() == "neural":
+        clean = text
+        phones = phonemize(text) if prepare_text else _get_neural_g2p().predict(text, use_tn=False)
+    else:
+        clean = prepare_french_tts_text(text) if prepare_text else text
+        phones = phonemize(clean)
     if len(phones) > model.config.max_tokens:
         raise ValueError("text is too long for one utterance; speak_text splits it into sentences")
     if prosody_refiner is None and sp_pause_threshold is None:
@@ -158,15 +174,16 @@ def speak_text(model, text, voice, speed=1.0, pitch_shift=0.0, seed=0, pitch_ran
     is scaled down as a whole when it peaks above ``peak``, so that it can be
     saved as 16-bit samples without clipping; ``peak=None`` returns the
     model's output as it is."""
+    use_neural = frontend() == "neural"
     if prepare_text:
-        text = prepare_french_structure(text)
+        text = prepare_french_structure_for_g2p(text) if use_neural else prepare_french_structure(text)
     limit = model.config.max_tokens - 12
     waves, spoken = [], []
 
     def read(piece):
-        clean_piece = prepare_french_tts_text(piece) if prepare_text else piece
+        clean_piece = piece if use_neural else (prepare_french_tts_text(piece) if prepare_text else piece)
         try:
-            phones = phonemize(clean_piece)
+            phones = phonemize(clean_piece) if (prepare_text or not use_neural) else _get_neural_g2p().predict(clean_piece, use_tn=False)
         except NothingToPronounce:
             return
         if len(phones) <= limit:
@@ -217,11 +234,15 @@ def main():
     parser.add_argument("--pitch-range", type=float, default=1, help="Scale pitch movement around the utterance mean (1 = as predicted)")
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--frontend", choices=FRONTENDS, help="Phonemizer (default: TINY_VOCA_FRONTEND, else the one the checkpoint was trained with)")
+    parser.add_argument("--g2p", type=Path, default=Path(os.environ[G2P_PATH_VARIABLE]) if os.environ.get(G2P_PATH_VARIABLE) else None,
+                        help="Path to neural FrenchG2P (.pt or .onnx) to run completely without eSpeak NG")
     parser.add_argument("--allow-frontend-mismatch", action="store_true",
                         help="Speak although the checkpoint was trained on the other front end's tokens")
     args = parser.parse_args()
     import soundfile as sf
-    if args.frontend:
+    if args.g2p is not None:
+        set_neural_g2p(args.g2p, device=args.device)
+    elif args.frontend:
         set_frontend(args.frontend)
     elif FRONTEND_VARIABLE not in os.environ:
         match_frontend(args.checkpoint)

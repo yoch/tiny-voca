@@ -32,11 +32,14 @@ FRONTEND_VERSION = 4
 FRONTEND_RULES_VERSION = 4
 ESPEAK_VOICE = "fr"
 SEPARATOR = "_"
-FRONTENDS = ("espeak",)
+FRONTENDS = ("espeak", "neural")
 FRONTEND_VARIABLE = "TINY_VOCA_FRONTEND"
-_frontend = os.environ.get(FRONTEND_VARIABLE, "espeak")
+G2P_PATH_VARIABLE = "TINY_VOCA_G2P"
+_frontend = os.environ.get(FRONTEND_VARIABLE, "neural" if os.environ.get(G2P_PATH_VARIABLE) else "espeak")
 if _frontend not in FRONTENDS:
     raise ValueError(f"{FRONTEND_VARIABLE} must be one of {FRONTENDS}, not {_frontend!r}")
+_neural_g2p = None
+_neural_g2p_source = None
 
 PAD, BOS, EOS, SP, UNK = "<pad>", "<bos>", "<eos>", "<sp>", "<unk>"
 SPECIALS = (PAD, BOS, EOS, SP, UNK)
@@ -362,16 +365,48 @@ class Phonemized:
 
 
 def frontend():
-    """Name of the program that produces the phonemes (``"espeak"``)."""
+    """Name of the active phonemizer backend (``"espeak"`` or ``"neural"``)."""
     return _frontend
 
 
 def set_frontend(name):
-    """Select the phonemizer for this process."""
+    """Select the phonemizer backend for this process."""
     global _frontend
     if name not in FRONTENDS:
         raise ValueError(f"front end must be one of {FRONTENDS}, not {name!r}")
     _frontend = name
+
+
+def set_neural_g2p(model_or_path, device="cpu"):
+    """Configure the neural FrenchG2P backend (``.pt`` checkpoint, ``.onnx`` file, or model instance)
+    and switch the active frontend to ``"neural"`` (zero eSpeak NG dependency at runtime)."""
+    global _neural_g2p, _neural_g2p_source, _frontend
+    if isinstance(model_or_path, (str, os.PathLike)):
+        from .g2p_fr import load_g2p
+
+        _neural_g2p = load_g2p(model_or_path, device=device)
+        _neural_g2p_source = str(model_or_path)
+    else:
+        _neural_g2p = model_or_path
+        _neural_g2p_source = getattr(model_or_path, "path", "in-memory")
+    _frontend = "neural"
+    return _neural_g2p
+
+
+def _get_neural_g2p():
+    global _neural_g2p, _neural_g2p_source
+    if _neural_g2p is None:
+        env_path = os.environ.get(G2P_PATH_VARIABLE)
+        if not env_path:
+            raise RuntimeError(
+                f"Neural G2P backend is active but no model is loaded: pass --g2p <path>, "
+                f"call set_neural_g2p(...), or set {G2P_PATH_VARIABLE}=<path>."
+            )
+        from .g2p_fr import load_g2p
+
+        _neural_g2p = load_g2p(env_path)
+        _neural_g2p_source = env_path
+    return _neural_g2p
 
 
 def frontend_identity():
@@ -385,7 +420,9 @@ def frontend_identity():
 
 
 def frontend_runtime():
-    """What an annotation run records about the exact program behind its tokens."""
+    """What an annotation/inference run records about the exact program behind its tokens."""
+    if _frontend == "neural":
+        return {"frontend": "neural", "g2p_source": str(_neural_g2p_source or os.environ.get(G2P_PATH_VARIABLE, ""))}
     return {"espeak_version": espeak_version()}
 
 
@@ -1003,6 +1040,8 @@ def tokenize(pieces):
 def phonemize(text):
     if not isinstance(text, str) or not text.strip():
         raise ValueError("text must not be empty")
+    if _frontend == "neural":
+        return _get_neural_g2p().predict(text, use_tn=True)
     pieces = []
     parts = list(chunks(_expand_french_text(normalize_text(text))))
     for index, (punctuation, piece) in enumerate(parts):

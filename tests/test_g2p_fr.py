@@ -1,0 +1,617 @@
+"""Comprehensive validation & regression test suite for ``tiny_voca.g2p_fr``,
+``scripts/export_g2p_gguf.py``, ``scripts/train_g2p_fr.py``, ``js/g2p_fr.js``,
+and ``js/worker_fr.js``.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+
+import numpy as np
+import torch
+
+from tiny_voca.config import Config
+from tiny_voca.g2p_fr import (
+    CHAR_TO_ID,
+    CTC_VOCAB_SIZE,
+    FrenchG2P,
+    G2PConfig,
+    PAIR_TO_CTC_ID,
+    decode_ctc_greedy,
+    encode_chars,
+    encode_ctc_targets,
+    export_g2p_onnx,
+    load_g2p_checkpoint,
+    normalize_french_for_g2p,
+    prepare_french_structure_for_g2p,
+)
+from tiny_voca.model import TinyVoca
+from tiny_voca.text import BOS, EOS, NothingToPronounce, PHONE_SET, SP, SYMBOL_TO_ID, UNK
+
+ROOT = Path(__file__).resolve().parents[1]
+
+EDGE_FUZZ_CASES = [
+    # Accented words immediately after digits / units (guards JS ASCII \b regression)
+    "3 clés et 5 clémentines.",
+    "2 hôtels, 3 héros et 3 hélicoptères.",
+    "5 minéraux rares et 10 minéraux.",
+    "3 haïkus et 10 haïtiens.",
+    "2 Moïse et 1 xérès.",
+    "Édouard VII et Chapitre Véronique.",
+    "Modèle 05/12 et unité-2.",
+    "rené@exemple.fr et café-2.",
+    # Thousands, dot-decimals, currencies, feminine agreements
+    "1 000, 1 005, 10 000 et 2 500 000.",
+    "1.000 euros et 1.000.",
+    "1.500 € et 0,1 € et 2,1x.",
+    "Cela coûte $12.99, $1.50, £1, 1 £ et 50 £.",
+    "2.5 Go de RAM, 500 us, 21 min et 1 ms.",
+    "Nous avons installé 3 micros et mesuré 1 µs, 500 µs, 10 µg et 2 µm.",
+    "Il roulait à 120km/h avec un vent de 10m/s.",
+    "5 M EUROS et 4,56 Md€.",
+    # Clocks, heights, inline prices, ranges, glued alphanumerics
+    "21h30, 1h30min, 1 h 01 min et 00h15.",
+    "5€50, 1€50, 1m80 et 2m05.",
+    "MP3, 5G, 4x4, CO2 et H2O.",
+    "20-3, 60-10, 2020-2024 et 10-15 minutes.",
+    "En 2011/12 et 2013/2014.",
+    # Standalone Y vs contextual Y, W
+    "Y a-t-il un médecin ? Y compris toi.",
+    "L'axe Y, le chromosome Y et la classe W.",
+    "Y",
+    # Pre-NFKC traps: nº, ´, mixed fractions, powers, cm³
+    "nº 5 et Nº 12 et l´ami.",
+    "1½ litre, 2¼ heures, 10², 10³, 1 cm³ et cm³.",
+    # Compact phones, leading zeros, huge integers, grouped ordinals
+    "0612345678, 007 et 05.",
+    "1 000e et 2 500e.",
+    "12345678901234567890",
+    # Math symbols, non-French diacritics, emojis
+    "3 × 4 = 12 ÷ 2 § 5.",
+    "José, São Paulo et El Niño.",
+    "Søren, Łódź, Straße et İstanbul.",
+    "Bonjour 😀 !",
+    # Structure: lists, dialogues, abbreviations, emails
+    "Le Pr Moreau, Me Lefèvre et le Dr Petit se retrouvent av. Victor-Hugo, bât. B, esc. 2, Tél. : 06 12 34 56 78.",
+    "mme Dupont et mlle Martin rencontrent MME.",
+    "Réunion lun. 5 janv., mar. 14 févr., mer. 3 avr., ven. 12 sept. et dim. 1er déc.",
+    "— Tu viens ? — Non !",
+    "Étapes :\n1. Ouvrir\n2. Fermer",
+    "Ingrédients :\n- 3 œufs\n- 100 g de sucre",
+    "Contactez dpo@entreprise.fr, rh@societe.com ou sav@exemple.fr.",
+    "Voir p. 12, etc. Il part ensuite.",
+]
+
+
+class TestFrenchG2PValidation(unittest.TestCase):
+    def _all_repo_texts(self) -> list[str]:
+        bench = json.loads((ROOT / "tests/french_phoneme_benchmark.json").read_text(encoding="utf-8"))
+        golden = json.loads((ROOT / "tests/french_golden_cases.json").read_text(encoding="utf-8"))["cases"]
+        simple = json.loads((ROOT / "tests/french_simple_cases.json").read_text(encoding="utf-8"))["cases"]
+        e02 = json.loads((ROOT / "tests/french_e02_prosody_sentences.json").read_text(encoding="utf-8"))
+        return [c["text"] for c in bench + golden + simple + e02]
+
+    def test_micro_tn_zero_digits_zero_unks_and_idempotent_across_434_cases(self):
+        all_texts = self._all_repo_texts()
+        self.assertGreaterEqual(len(all_texts), 430)
+
+        for raw in all_texts:
+            norm = normalize_french_for_g2p(raw)
+            self.assertIsNone(re.search(r"\d", norm), f"Digits remained in {raw!r} -> {norm!r}")
+            unks = [ch for ch in norm if ch not in CHAR_TO_ID]
+            self.assertEqual(unks, [], f"Out-of-vocab chars {unks} in {raw!r} -> {norm!r}")
+            self.assertEqual(normalize_french_for_g2p(norm), norm, f"Non-idempotent TN on {raw!r}")
+
+    def test_micro_tn_edge_cases_grammar_and_false_positive_guards(self):
+        self.assertEqual(
+            normalize_french_for_g2p("1 s, 2 s, 1 ms, 1 m, 2 m, 0,5 L."),
+            "une seconde, deux secondes, une milliseconde, un mètre, deux mètres, zéro virgule cinq litre.",
+        )
+        # Feminine numbers > 1 (21h30, 21 min, £1)
+        self.assertEqual(normalize_french_for_g2p("21h30"), "vingt et une heures trente")
+        self.assertEqual(normalize_french_for_g2p("21 min"), "vingt et une minutes")
+        self.assertEqual(normalize_french_for_g2p("1h30min"), "une heure trente minutes")
+        self.assertEqual(normalize_french_for_g2p("£1 et 50 £"), "une livre et cinquante livres")
+        # Thousands, decimals, comma-1 guards
+        self.assertEqual(normalize_french_for_g2p("1 000"), "mille")
+        self.assertEqual(normalize_french_for_g2p("1 005"), "mille cinq")
+        self.assertEqual(normalize_french_for_g2p("1.000"), "mille")
+        self.assertEqual(normalize_french_for_g2p("1.500 €"), "mille cinq cents euros")
+        self.assertEqual(normalize_french_for_g2p("$12.99"), "douze virgule quatre-vingt-dix-neuf dollars")
+        self.assertEqual(normalize_french_for_g2p("0,1 € et 2,1x"), "zéro virgule un euro et deux virgule un fois")
+        self.assertEqual(normalize_french_for_g2p("2.5 Go et 500 us"), "deux virgule cinq gigaoctets et cinq cents microsecondes")
+        self.assertEqual(normalize_french_for_g2p("Nous avons installé 3 micros."), "Nous avons installé trois micros.")
+        self.assertEqual(normalize_french_for_g2p("1 µs, 500 µs, 10 µg, 2 µm"), "une microseconde, cinq cents microsecondes, dix microgrammes, deux micromètres")
+        self.assertEqual(normalize_french_for_g2p("Il roulait à 120km/h et 10m/s."), "Il roulait à cent vingt kilomètres par heure et dix mètres par seconde.")
+        self.assertEqual(normalize_french_for_g2p("5 M EUROS"), "cinq M EUROS")
+        # Inline compound prices/heights, glued digits, hyphenated ranges, year spans
+        self.assertEqual(normalize_french_for_g2p("5€50 et 1m80"), "cinq euros cinquante et un mètre quatre-vingts")
+        self.assertEqual(normalize_french_for_g2p("MP3, 5G, 4x4"), "MP trois, cinq G, quatre fois quatre")
+        self.assertEqual(normalize_french_for_g2p("20-3, 60-10, 2020-2024"), "vingt trois, soixante dix, deux mille vingt deux mille vingt-quatre")
+        self.assertEqual(normalize_french_for_g2p("En 2011/12 et 2013/2014."), "En deux mille onze douze et deux mille treize deux mille quatorze.")
+        # Standalone Y preserved at sentence start; contextual Y expanded
+        self.assertEqual(normalize_french_for_g2p("Y a-t-il un médecin ? Y compris toi."), "Y a-t-il un médecin ? Y compris toi.")
+        self.assertEqual(normalize_french_for_g2p("L'axe Y"), "L'axe i grec")
+        # Pre-NFKC fixes: nº, ´, mixed fractions, powers, cm³
+        self.assertEqual(normalize_french_for_g2p("nº 5 et l´ami"), "numéro cinq et l'ami")
+        self.assertEqual(normalize_french_for_g2p("1½ litre, 10², 1 cm³, cm³"), "un et demi litre, dix au carré, un centimètre cube, centimètres cubes")
+        # Phones & leading zeros & grouped ordinals
+        self.assertIn("zéro un, vingt-trois", normalize_french_for_g2p("Appelez le 01-23-45-67-89."))
+        self.assertIn("zéro six, douze, trente-quatre", normalize_french_for_g2p("0612345678"))
+        self.assertEqual(normalize_french_for_g2p("007"), "zéro zéro sept")
+        self.assertEqual(normalize_french_for_g2p("1 000e et 2 500e"), "millième et deux mille cinq centième")
+        self.assertIn("plusse trente-trois, six", normalize_french_for_g2p("Appelez le +33 6 12 34 56 78."))
+        # Identifier guard vs real electrical units
+        self.assertEqual(normalize_french_for_g2p("Bâtiment 2 A, salle 3 V."), "Bâtiment deux A, salle trois V.")
+        self.assertEqual(normalize_french_for_g2p("12 V, 2,5 A, 30 W."), "douze volts, deux virgule cinq ampères, trente watts.")
+        # Non-French diacritics & non-NFD Latin letters fold cleanly without <unk> (French é preserved!)
+        self.assertEqual(normalize_french_for_g2p("José, María, São Paulo, El Niño."), "José, Maria, Sao Paulo, El Nino.")
+        self.assertEqual(normalize_french_for_g2p("Søren, Łódź, Straße, İstanbul."), "Soren, Lodz, Strasse, Istanbul.")
+        self.assertEqual(normalize_french_for_g2p("3 × 4 = 12 § 5."), "trois fois quatre égale douze paragraphe cinq.")
+        # Typography invariance
+        pairs = [
+            ("Bonjour ! Ça va ?", "Bonjour\u00a0!\u202fÇa va\u2009?"),
+            ("« Bonjour ! »", "«\u00a0Bonjour\u00a0!\u00a0»"),
+            ("« Bonjour ! »", "“Bonjour !”"),
+            ("1er mai, 2e étage.", "1ᵉʳ mai, 2ᵉ étage."),
+            ("1/2 litre, 1/4 d'heure, 3/4 du temps.", "½ litre, ¼ d'heure, ¾ du temps."),
+            ("-5 °C", "−5 °C"),
+        ]
+        for a, b in pairs:
+            self.assertEqual(normalize_french_for_g2p(a), normalize_french_for_g2p(b))
+
+    def test_python_vs_js_micro_tn_and_splitting_parity_on_all_cases_and_fuzz(self):
+        if shutil.which("node") is None:
+            self.skipTest("node is not installed")
+        all_cases = self._all_repo_texts() + EDGE_FUZZ_CASES
+        py_norms = [normalize_french_for_g2p(t) for t in all_cases]
+        py_structs = [prepare_french_structure_for_g2p(t) for t in all_cases]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            (td / "package.json").write_text('{"type":"module"}', encoding="utf-8")
+            shutil.copy2(ROOT / "js/tiny-voca.js", td / "tiny-voca.js")
+            shutil.copy2(ROOT / "js/g2p_fr.js", td / "g2p_fr.js")
+            (td / "cases.json").write_text(json.dumps(all_cases, ensure_ascii=False), encoding="utf-8")
+
+            js_script = """
+import { readFileSync } from "node:fs";
+import { normalizeFrenchForG2P, prepareFrenchStructure, sentencesFr, finishedFr } from "./g2p_fr.js";
+const cases = JSON.parse(readFileSync("cases.json", "utf8"));
+console.log(JSON.stringify({
+  norms: cases.map(normalizeFrenchForG2P),
+  structs: cases.map(prepareFrenchStructure),
+  split_a: sentencesFr(finishedFr(prepareFrenchStructure("Il y a. Ensuite il part."))),
+  split_guillemet: finishedFr(prepareFrenchStructure("Oui… enfin, je crois : « On verra ! »")),
+  split_bullets: sentencesFr(finishedFr(prepareFrenchStructure("Ingrédients :\\n- 3 œufs\\n- 100 g de sucre\\n- 1 pincée de sel"))),
+  split_dialogue: sentencesFr(finishedFr(prepareFrenchStructure("— Tu viens demain ? — Non, j'ai rendez-vous ! « Dommage… une prochaine fois ? »"))),
+}));
+"""
+            res = subprocess.run(["node", "--input-type=module", "-e", js_script], cwd=td, capture_output=True, text=True, check=True)
+            out = json.loads(res.stdout)
+
+        diffs = [
+            (all_cases[i], py_norms[i], out["norms"][i])
+            for i in range(len(all_cases))
+            if py_norms[i] != out["norms"][i]
+        ]
+        self.assertEqual(diffs, [], f"Python vs JS Micro-TN diffs ({len(diffs)}): {diffs[:5]}")
+
+        struct_diffs = [
+            (all_cases[i], py_structs[i], out["structs"][i])
+            for i in range(len(all_cases))
+            if py_structs[i] != out["structs"][i]
+        ]
+        self.assertEqual(struct_diffs, [], f"Python vs JS structure diffs ({len(struct_diffs)}): {struct_diffs[:5]}")
+
+        # Check tricky JS sentence-splitting invariants
+        self.assertEqual(len(out["split_a"]), 2)
+        self.assertFalse(out["split_guillemet"].endswith("»."))
+        self.assertEqual(len(out["split_bullets"]), 3)
+        self.assertEqual(len(out["split_dialogue"]), 3)
+
+        # Idempotence on all fuzz cases too
+        for raw, norm in zip(EDGE_FUZZ_CASES, py_norms[len(self._all_repo_texts()) :]):
+            self.assertEqual(normalize_french_for_g2p(norm), norm, f"Non-idempotent fuzz case: {raw!r} -> {norm!r}")
+            self.assertIsNone(re.search(r"\d", norm), f"Digits remained in fuzz case: {raw!r} -> {norm!r}")
+
+    def test_lossless_ctc_bijection_and_tokenize_topology_invariants(self):
+        self.assertEqual(CTC_VOCAB_SIZE, 125)
+        syms = [BOS, "j", "ɛ", "ʁ", ",", "s", "a", SP, "w", "i", "!", EOS]
+        ids = [SYMBOL_TO_ID[s] for s in syms]
+        stress = [0, 1, 0, 0, 0, 0, 2, 0, 2, 1, 0, 0]
+        targets = encode_ctc_targets(ids, stress)
+        noisy = [0, targets[0], targets[0], 0, *targets[1:], 0]
+        decoded = decode_ctc_greedy(noisy)
+        self.assertEqual(list(decoded.ids), ids)
+        self.assertEqual(list(decoded.stress), stress)
+
+        with self.assertRaises(ValueError):
+            encode_ctc_targets([SYMBOL_TO_ID[BOS], SYMBOL_TO_ID[UNK], SYMBOL_TO_ID[EOS]], [0, 0, 0])
+        with self.assertRaises(ValueError):
+            encode_ctc_targets([SYMBOL_TO_ID[BOS], SYMBOL_TO_ID[","], SYMBOL_TO_ID[EOS]], [0, 1, 0])
+
+        sp_ctc = PAIR_TO_CTC_ID[(SYMBOL_TO_ID[SP], 0)]
+        excl_ctc = PAIR_TO_CTC_ID[(SYMBOL_TO_ID["!"], 0)]
+        b_ctc = PAIR_TO_CTC_ID[(SYMBOL_TO_ID["b"], 0)]
+        o_ctc = PAIR_TO_CTC_ID[(SYMBOL_TO_ID["o"], 1)]
+        cleaned = decode_ctc_greedy([sp_ctc, 0, b_ctc, o_ctc, sp_ctc, excl_ctc, 0, excl_ctc, sp_ctc])
+        self.assertEqual(cleaned.symbols, (BOS, "b", "o", "!", EOS))
+
+        with self.assertRaises(NothingToPronounce):
+            decode_ctc_greedy([0, excl_ctc, 0])
+
+    def test_batch_padding_invariance_error_contract_and_onnx_fp32_int8(self):
+        torch.manual_seed(7)
+        g2p = FrenchG2P(G2PConfig(dropout=0.0)).eval()
+
+        for empty in ("", "   "):
+            with self.assertRaises(ValueError):
+                g2p.predict(empty)
+        for unpronounceable in ("...", "« ... »", "— — —", ":)", "😀 !", "こんにちは.", "你好"):
+            with self.assertRaises(NothingToPronounce):
+                g2p.predict(unpronounceable)
+
+        s1 = encode_chars("Bonjour !")
+        s2 = encode_chars("Une phrase nettement plus longue pour vérifier le masquage d'attention et ConvNeXt.")
+        batch = torch.full((2, len(s2)), 19, dtype=torch.long)
+        batch[0, : len(s1)] = torch.tensor(s1)
+        batch[1, : len(s2)] = torch.tensor(s2)
+        lens = torch.tensor([len(s1), len(s2)], dtype=torch.long)
+        with torch.inference_mode():
+            b_logits, b_lens = g2p(batch, lens)
+            s1_logits, _ = g2p(torch.tensor([s1]), None)
+        self.assertEqual(int(b_lens[0]), 3 * len(s1))
+        self.assertLess(float((b_logits[0, : 3 * len(s1)] - s1_logits[0]).abs().max()), 1e-5)
+
+        # ONNX FP32 + INT8 export with dynamic sequence lengths
+        try:
+            import onnxruntime as ort
+        except ImportError:
+            return
+        with tempfile.TemporaryDirectory() as tmp:
+            fp32_p = Path(tmp) / "g2p_fp32.onnx"
+            int8_p = Path(tmp) / "g2p_int8.onnx"
+            sizes = export_g2p_onnx(g2p, fp32_p, quantize_int8_path=int8_p)
+            self.assertGreater(sizes["fp32_bytes"], 1_000_000)
+            self.assertLess(sizes["int8_bytes"], sizes["fp32_bytes"])
+            sess32 = ort.InferenceSession(str(fp32_p), providers=["CPUExecutionProvider"])
+            sess8 = ort.InferenceSession(str(int8_p), providers=["CPUExecutionProvider"])
+            for text in ("A", "Bonjour !", "Une phrase beaucoup plus longue pour vérifier les axes dynamiques."):
+                ids = np.array([encode_chars(text)], dtype=np.int64)
+                ort_out = sess32.run(None, {"char_ids": ids})[0]
+                with torch.inference_mode():
+                    pt_out = g2p(torch.from_numpy(ids))[0].argmax(-1).numpy()
+                self.assertTrue(np.array_equal(ort_out, pt_out))
+                int8_out = sess8.run(None, {"char_ids": ids})[0]
+                self.assertEqual(int8_out.shape, pt_out.shape)
+
+    def test_teacher_disambiguation_post_fixes_and_train_helpers(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import train_g2p_fr as tr
+
+        # 1. Explicit -gent -> -geant map (never "négligant" with hard /g/!) and verb forms
+        self.assertEqual(tr._ENT_ADJ_MAP["négligent"], "négligeant")
+        self.assertEqual(tr._ENT_VERB_MAP["président"], "préside")
+        self.assertEqual(tr._ENT_VERB_MAP["équivalent"], "équivale")
+        self.assertEqual(tr._ENT_VERB_MAP["violent"], "viole")
+        self.assertIn("DPO", tr._TEACHER_ACRONYMS)
+        self.assertIn("RH", tr._TEACHER_ACRONYMS)
+
+        # 2. rose(s), quatre-vingt(s), et cetera & audited Lexique383+ipa-dict eSpeak fixes
+        self.assertEqual(tr._prepare_teacher_pre_spacy("Des roses rouges et une rose."), "Des rôses rouges et une rôse.")
+        self.assertEqual(tr._prepare_teacher_pre_spacy("quatre-vingts et mille sept cent quatre-vingt-neuf"), "80 et mille sept cent 89")
+        self.assertEqual(tr._prepare_teacher_pre_spacy("Voir p. douze, et cetera."), "Voir p. douze, etc.")
+        self.assertEqual(
+            tr._prepare_teacher_pre_spacy("Respect, aspect laid, porc, porc-épic, sourcils et barman."),
+            "Respè, aspè lai, por, porc-épic, sourci et barmane.",
+        )
+
+        # 3. Mock spaCy Doc (including mis-tagged POS cases!) to verify syntactic + POS disambiguation
+        def _mock_doc(spec: list[tuple[str, str, bool, str]], split_at: int | None = None):
+            toks = []
+            for idx, (text, pos, is_punct, ws) in enumerate(spec):
+                toks.append(types.SimpleNamespace(text=text, pos_=pos, is_punct=is_punct, is_space=False, i=idx, whitespace_=ws))
+            sents = [toks[:split_at], toks[split_at:]] if split_at is not None else [toks]
+            return types.SimpleNamespace(sents=sents)
+
+        d_plus_pos = _mock_doc([("J'", "PRON", False, ""), ("en", "PRON", False, " "), ("veux", "VERB", False, " "), ("plus", "ADV", False, ""), (".", "PUNCT", True, "")])
+        self.assertEqual(tr.apply_spacy_disambiguation(d_plus_pos), "J'en veux plusse.")
+
+        # Even if spaCy wrongly splits "qui plus est" across sentences, "plus" followed by "est" stays "plus"
+        d_qui_plus_est = _mock_doc([("qui", "PRON", False, " "), ("plus", "ADV", False, " "), ("est", "AUX", False, "")], split_at=2)
+        self.assertEqual(tr.apply_spacy_disambiguation(d_qui_plus_est), "qui plus est")
+
+        d_plus_neg = _mock_doc([("Moi", "PRON", False, " "), ("non", "ADV", False, " "), ("plus", "ADV", False, ""), (".", "PUNCT", True, "")])
+        self.assertEqual(tr.apply_spacy_disambiguation(d_plus_neg), "Moi non plus.")
+
+        d_plus_ne = _mock_doc([("Je", "PRON", False, " "), ("n'", "ADV", False, ""), ("en", "PRON", False, " "), ("veux", "VERB", False, " "), ("plus", "ADV", False, ""), (".", "PUNCT", True, "")])
+        self.assertEqual(tr.apply_spacy_disambiguation(d_plus_ne), "Je n'en veux plus.")
+
+        # Even when spaCy mis-tags "négligent" as VERB after "un homme", singular-det syntax forces ADJ
+        d_negl = _mock_doc([("Un", "DET", False, " "), ("homme", "NOUN", False, " "), ("négligent", "VERB", False, ""), (".", "PUNCT", True, "")])
+        self.assertEqual(tr.apply_spacy_disambiguation(d_negl), "Un homme négligeant.")
+
+        # Even when spaCy mis-tags "président" as NOUN after "ils", plural-pronoun syntax forces VERB
+        d_pres_v = _mock_doc([("Ils", "PRON", False, " "), ("président", "NOUN", False, " "), ("la", "DET", False, " "), ("séance", "NOUN", False, "")])
+        self.assertEqual(tr.apply_spacy_disambiguation(d_pres_v), "Ils préside la séance")
+
+        # Even when spaCy mis-tags "but" as NOUN after "il", subject-pronoun syntax forces VERB
+        d_but_v = _mock_doc([("Il", "PRON", False, " "), ("but", "NOUN", False, " "), ("de", "ADP", False, " "), ("l'", "DET", False, ""), ("eau", "NOUN", False, ""), (".", "PUNCT", True, "")])
+        self.assertEqual(tr.apply_spacy_disambiguation(d_but_v), "Il bu de l'eau.")
+
+        # Even when spaCy mis-tags the second "couvent" as NOUN, repeated "du couvent couvent" forces VERB
+        d_couvent = _mock_doc([("les", "DET", False, " "), ("poules", "NOUN", False, " "), ("du", "ADP", False, " "), ("couvent", "NOUN", False, " "), ("couvent", "NOUN", False, "")])
+        self.assertEqual(tr.apply_spacy_disambiguation(d_couvent), "les poules du couvant couve")
+
+        # 4. jeune(s) post-fix works for both standalone AND liaison [ʒ, ø, n, z] before vowel!
+        syms = [BOS, "i", SP, "a", SP, "ʒ", "ø", "n", EOS]
+        st = [0, 0, 0, 1, 0, 0, 1, 0, 0]
+        fixed_s, fixed_st = tr._post_fix_teacher_phonemes("IA jeune", list(syms), list(st))
+        self.assertEqual(fixed_s, [BOS, "i", SP, "a", SP, "ʒ", "œ", "n", EOS])
+        self.assertEqual(fixed_st, st)
+
+        syms_liaison = [BOS, "s", "e", SP, "ʒ", "ø", "n", "z", SP, "a", "ʁ", "t", "i", "s", "t", EOS]
+        fixed_liaison, _ = tr._post_fix_teacher_phonemes("ces jeunes artistes", list(syms_liaison), [0] * len(syms_liaison))
+        self.assertEqual(fixed_liaison[4:8], ["ʒ", "œ", "n", "z"])
+
+        # When both jeune and jeûne appear, only jeune(s) is patched
+        syms_both = [BOS, "ʒ", "ø", "n", "z", SP, "ʒ", "ø", "n", EOS]
+        fixed_both, _ = tr._post_fix_teacher_phonemes("jeunes jeûne", list(syms_both), [0] * len(syms_both))
+        self.assertEqual(fixed_both, [BOS, "ʒ", "œ", "n", "z", SP, "ʒ", "ø", "n", EOS])
+
+        # 4b. Audited teacher phoneme fixes: compagnie, gn -> ɲ (never breaking panier/manière!), bs/bt, bungalow, souhait
+        comp_s, _ = tr._post_fix_teacher_phonemes("compagnie", [BOS, "k", "ɔ̃", "p", "a", "n", "i", EOS], [0] * 8)
+        self.assertEqual(comp_s, [BOS, "k", "ɔ̃", "p", "a", "ɲ", "i", EOS])
+        gn_s, _ = tr._post_fix_teacher_phonemes("montagnes panier", [BOS, "m", "ɔ̃", "t", "a", "n", "j", SP, "p", "a", "n", "j", "e", EOS], [0] * 14)
+        self.assertEqual(gn_s, [BOS, "m", "ɔ̃", "t", "a", "ɲ", SP, "p", "a", "n", "j", "e", EOS])
+        obs_s, _ = tr._post_fix_teacher_phonemes("obscur obtenir", [BOS, "ɔ", "b", "s", "k", "y", "ʁ", SP, "ɔ", "b", "t", "n", "i", "ʁ", EOS], [0] * 15)
+        self.assertEqual(obs_s, [BOS, "ɔ", "p", "s", "k", "y", "ʁ", SP, "ɔ", "p", "t", "n", "i", "ʁ", EOS])
+        bung_s, _ = tr._post_fix_teacher_phonemes("bungalow", [BOS, "b", "œ", "ŋ", "ɡ", "a", "l", "o", EOS], [0] * 9)
+        self.assertEqual(bung_s, [BOS, "b", "œ̃", "ɡ", "a", "l", "o", EOS])
+        souh_s, _ = tr._post_fix_teacher_phonemes("souhaite", [BOS, "s", "u", "ɛ", "t", EOS], [0] * 6)
+        self.assertEqual(souh_s, [BOS, "s", "w", "ɛ", "t", EOS])
+
+        # 5. Canonical anti-leakage blocks E01, golden, simple & punctuation variants ("Allons-y !" vs "allons-y")
+        p_texts, p_hashes = tr._load_protected_exclusions()
+        self.assertTrue(tr._is_protected("un bon vin blanc", "un bon vin blanc", p_texts, p_hashes))
+        self.assertTrue(tr._is_protected("Allons-y !", "Allons-y !", p_texts, p_hashes))
+        self.assertTrue(tr._is_protected("Oui.", "Oui.", p_texts, p_hashes))
+        self.assertFalse(tr._is_protected("Ceci est une phrase totalement neuve pour test.", "Ceci est une phrase totalement neuve pour test.", p_texts, p_hashes))
+
+        # 6. Synthetic corpus generator produces unique, leak-free, zero-4-gram-overlap sentences
+        import build_g2p_corpus_fr as bc
+        import random as _random
+        syn = bc._synthetic_sentences(_random.Random(123), 3000)
+        self.assertGreaterEqual(len(syn), 3000)
+        self.assertEqual(len({bc._canonical_key(s) for s in syn}), len(syn))
+        prot_c, prot_4 = bc._load_protected_guards()
+        for s in syn:
+            self.assertFalse(bc._is_contaminated(s, prot_c, prot_4), f"Contaminated synthetic line: {s!r}")
+        self.assertEqual(bc._clean_corpus_lines(ROOT / "tests/french_phoneme_benchmark.json", 0, _random.Random(0)), [])
+
+        # 6. Compact G2PDataset + LengthBucketBatchSampler + evaluate_val metrics
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "tiny.jsonl"
+            t1 = encode_ctc_targets([SYMBOL_TO_ID[s] for s in [BOS, "b", "ɔ̃", "ʒ", "u", "ʁ", "!", EOS]], [0, 0, 0, 0, 1, 0, 0, 0])
+            p.write_text(json.dumps({"text": "Bonjour !", "targets": t1}) + "\n", encoding="utf-8")
+            ds = tr.G2PDataset(p, lowercase_prob=0.0)
+            self.assertEqual(len(ds), 1)
+            sampler = tr.LengthBucketBatchSampler(ds.lengths, batch_size=2)
+            self.assertEqual(list(sampler), [[0]])
+            g2p = FrenchG2P(G2PConfig(dropout=0.0)).eval()
+            val_res = tr.evaluate_val(g2p, ds)
+            for key in ("loss", "per", "ter", "stress_acc", "vowel_stress_acc", "sp_f1", "punct_exact", "exact_full"):
+                self.assertIn(key, val_res)
+
+    def test_model_budget_q8_alignment_merged_gguf_and_worker_in_node(self):
+        torch.manual_seed(0)
+        g2p = FrenchG2P(G2PConfig(dropout=0.0))
+        n_params = sum(p.numel() for p in g2p.parameters())
+        self.assertLess(n_params, 950_000)
+        for name, param in g2p.named_parameters():
+            if param.ndim == 2 and ".blocks." in name:
+                self.assertEqual(param.shape[-1] % 32, 0, name)
+
+        # Overfit 1 phrase so predictions are real French phonemes
+        opt = torch.optim.AdamW(g2p.parameters(), lr=1e-3)
+        raw_phrase = "Le 1er mai !"
+        norm = normalize_french_for_g2p(raw_phrase)
+        syms = [BOS, "l", "ə", SP, "p", "ʁ", "ə", "m", "j", "e", SP, "m", "ɛ", "!", EOS]
+        ids = [SYMBOL_TO_ID[s] for s in syms]
+        stress = [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0]
+        c_t = torch.tensor([encode_chars(norm)], dtype=torch.long)
+        c_l = torch.tensor([c_t.shape[1]], dtype=torch.long)
+        y_t = torch.tensor(encode_ctc_targets(ids, stress), dtype=torch.long)
+        y_l = torch.tensor([len(y_t)], dtype=torch.long)
+        for _ in range(90):
+            opt.zero_grad()
+            g2p.loss(c_t, c_l, y_t, y_l).backward()
+            opt.step()
+
+        g2p.eval()
+        pred = g2p.predict(raw_phrase)
+        self.assertEqual(list(pred.ids), ids)
+        self.assertEqual(list(pred.stress), stress)
+        self.assertEqual(g2p.phonemize(raw_phrase).ids, pred.ids)
+
+        # Check unknown char reporting on emoji mixed with French
+        pred_emoji = g2p.predict("Le 1er mai 😀 !")
+        self.assertEqual(pred_emoji.unknown, ("😀",))
+
+        # End-to-end V2-F synthesis in PyTorch
+        v2f_cfg = Config.from_dict(json.loads((ROOT / "configs/v2f_fr5v.json").read_text(encoding="utf-8")))
+        tts = TinyVoca(v2f_cfg).eval()
+        wave_pt, lens_pt, _ = tts.synthesize(
+            torch.tensor([pred.ids]), torch.tensor([pred.stress]),
+            torch.tensor([len(pred.ids)]), torch.tensor([1]), seed=0,
+        )
+        self.assertTrue(torch.isfinite(wave_pt).all())
+
+        sys.path.insert(0, str(ROOT / "scripts"))
+        sys.path.insert(0, str(ROOT / "tests"))
+        from export_g2p_gguf import export_g2p_gguf
+        from test_js_tier2 import write_gguf
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            # Verify load_g2p_checkpoint roundtrip
+            ckpt_p = tmp_dir / "g2p.pt"
+            torch.save({"config": g2p.config.to_dict(), "state_dict": g2p.state_dict()}, ckpt_p)
+            reloaded = load_g2p_checkpoint(ckpt_p)
+            self.assertEqual(reloaded.predict(raw_phrase).ids, pred.ids)
+
+            # Verify export_g2p_gguf refuses incompatible acoustic vocab merge
+            bad_gguf = tmp_dir / "bad_vocab.gguf"
+            bad_cfg_json = json.dumps({"model": v2f_cfg.to_dict(), "vocab": {"<pad>": 0, "<bos>": 1, "<eos>": 2}}).encode("utf-8")
+            write_gguf(tts, bad_gguf, extra_files={"config.json": bad_cfg_json})
+            with self.assertRaisesRegex(ValueError, "refusing GGUF merge"):
+                export_g2p_gguf(g2p, tmp_dir / "bad_out.gguf", quantize_q8=True, merge_gguf=bad_gguf)
+
+            if shutil.which("node") is None:
+                self.skipTest("node is not installed")
+
+            base_gguf = tmp_dir / "v2f_base.gguf"
+            merged_gguf = tmp_dir / "v2f_merged_q8.gguf"
+            write_gguf(tts, base_gguf)
+            export_g2p_gguf(g2p, merged_gguf, quantize_q8=True, merge_gguf=base_gguf, checkpoint_sha256="deadbeef")
+
+            (tmp_dir / "package.json").write_text('{"type":"module"}', encoding="utf-8")
+            shutil.copy2(ROOT / "js/tiny-voca.js", tmp_dir / "tiny-voca.js")
+            shutil.copy2(ROOT / "js/g2p_fr.js", tmp_dir / "g2p_fr.js")
+            shutil.copy2(ROOT / "js/worker_fr.js", tmp_dir / "worker_fr.js")
+
+            script = f"""
+import {{ readFileSync }} from "node:fs";
+import {{ readGGUF, TinyVoca }} from "./tiny-voca.js";
+import {{ FrenchG2P, NothingToPronounce, normalizeFrenchForG2P }} from "./g2p_fr.js";
+
+const buf = readFileSync({json.dumps(str(merged_gguf))});
+const parsed = readGGUF(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+const g2p = new FrenchG2P(parsed);
+const tts = new TinyVoca(parsed);
+
+const norm = normalizeFrenchForG2P({json.dumps(raw_phrase)});
+const ph = g2p.phonemize({json.dumps(raw_phrase)});
+const synth = tts.synthesize(ph.ids, ph.stress, {{ voice: "M1" }});
+
+// Emoji code-point encoding length matches Python (1 code point, not 2 UTF-16 units)
+const emojiEncoded = g2p.encodeChars("Bonjour 😀 !");
+
+let caughtUnpronounceable = false;
+try {{ g2p.phonemize("😀 ... こんにちは !"); }} catch (e) {{ caughtUnpronounceable = e instanceof NothingToPronounce; }}
+
+// Exercise worker_fr.js load + speak (including speak queued while load is in flight!)
+const posted = [];
+globalThis.postMessage = (msg) => posted.push(msg);
+globalThis.fetch = async () => ({{ ok: true, status: 200, headers: new Headers(), arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) }});
+await import("./worker_fr.js");
+const pLoad = globalThis.onmessage({{ data: {{ type: "load", url: "mock.gguf" }} }});
+const pSpeak = globalThis.onmessage({{ data: {{ type: "speak", id: 1, text: {json.dumps(raw_phrase)}, voice: 1, speed: 1.0 }} }});
+await Promise.all([pLoad, pSpeak]);
+await globalThis.onmessage({{ data: {{ type: "speak", id: 2, text: "😀 ...", voice: 1, speed: 1.0 }} }});
+
+const readyMsg = posted.find((m) => m.type === "ready");
+const doneMsg = posted.find((m) => m.type === "done" && m.id === 1);
+const errMsg = posted.find((m) => m.type === "error" && m.id === 2);
+
+console.log(JSON.stringify({{
+  norm,
+  ids: ph.ids,
+  stress: ph.stress,
+  samples: synth.audio.length,
+  finite: synth.audio.every(Number.isFinite),
+  caughtUnpronounceable,
+  emojiLen: emojiEncoded.length,
+  metaTnVer: parsed.meta["g2p.micro_tn_version"],
+  metaFeVer: parsed.meta["g2p.frontend_version"],
+  readyVoices: readyMsg ? readyMsg.voices : null,
+  readyRate: readyMsg ? readyMsg.sampleRate : null,
+  doneSamples: doneMsg ? doneMsg.audio.length : 0,
+  errPlain: errMsg ? errMsg.plain : false,
+}}));
+"""
+            res = subprocess.run(["node", "--input-type=module", "-e", script], cwd=tmp_dir, capture_output=True, text=True, check=True)
+            out = json.loads(res.stdout.strip())
+            self.assertEqual(out["norm"], norm)
+            self.assertEqual(out["ids"], ids)
+            self.assertEqual(out["stress"], stress)
+            self.assertEqual(out["samples"], int(lens_pt[0]))
+            self.assertTrue(out["finite"])
+            self.assertTrue(out["caughtUnpronounceable"])
+            self.assertEqual(out["emojiLen"], len("Bonjour 😀 !"))
+            self.assertEqual(out["metaTnVer"], 4)
+            self.assertEqual(out["metaFeVer"], 4)
+            self.assertEqual(out["readyVoices"], ["F1", "M1", "GF2", "NM", "SW"])
+            self.assertEqual(out["readyRate"], 24000)
+            self.assertEqual(out["doneSamples"], int(lens_pt[0]))
+            self.assertTrue(out["errPlain"])
+
+    def test_neural_frontend_integration_pt_and_onnx_without_espeak(self):
+        from unittest.mock import patch
+        from tiny_voca import infer, text as tv_text
+
+        fp_before = tv_text.frontend_fingerprint()
+        rules_before = tv_text.frontend_rules_fingerprint()
+
+        torch.manual_seed(11)
+        g2p = FrenchG2P(G2PConfig(dropout=0.0))
+        opt = torch.optim.AdamW(g2p.parameters(), lr=1e-3)
+        raw_phrase = "Bonjour !"
+        norm = normalize_french_for_g2p(raw_phrase)
+        syms = [BOS, "b", "ɔ̃", "ʒ", "u", "ʁ", "!", EOS]
+        ids = [SYMBOL_TO_ID[s] for s in syms]
+        stress = [0, 0, 0, 0, 1, 0, 0, 0]
+        c_t = torch.tensor([encode_chars(norm)], dtype=torch.long)
+        c_l = torch.tensor([c_t.shape[1]], dtype=torch.long)
+        y_t = torch.tensor(encode_ctc_targets(ids, stress), dtype=torch.long)
+        y_l = torch.tensor([len(y_t)], dtype=torch.long)
+        for _ in range(80):
+            opt.zero_grad()
+            g2p.loss(c_t, c_l, y_t, y_l).backward()
+            opt.step()
+        g2p.eval()
+
+        v2f_cfg = Config.from_dict(json.loads((ROOT / "configs/v2f_fr5v.json").read_text(encoding="utf-8")))
+        tts = TinyVoca(v2f_cfg).eval()
+
+        def _forbid_espeak(*_args, **_kwargs):
+            raise AssertionError("eSpeak NG must never be called when neural frontend is active")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            pt_path = td / "g2p.pt"
+            onnx_path = td / "g2p.onnx"
+            torch.save({"config": g2p.config.to_dict(), "state_dict": g2p.state_dict()}, pt_path)
+            export_g2p_onnx(g2p, onnx_path)
+
+            try:
+                with patch.object(tv_text, "espeak_executable", _forbid_espeak), patch.object(tv_text, "_load_libespeak", _forbid_espeak):
+                    for model_path in (pt_path, onnx_path):
+                        tv_text.set_neural_g2p(model_path)
+                        self.assertEqual(tv_text.frontend(), "neural")
+                        self.assertEqual(tv_text.frontend_fingerprint(), fp_before)
+                        self.assertEqual(tv_text.frontend_rules_fingerprint(), rules_before)
+                        self.assertEqual(tv_text.frontend_runtime()["frontend"], "neural")
+                        ph = tv_text.phonemize(raw_phrase)
+                        self.assertEqual(list(ph.ids), ids)
+                        self.assertEqual(list(ph.stress), stress)
+                        wave, spoken = infer.speak_text(tts, raw_phrase, "F1", seed=0)
+                        self.assertGreater(wave.numel(), 0)
+                        self.assertTrue(torch.isfinite(wave).all())
+                        self.assertEqual(len(spoken), 1)
+                        self.assertEqual(list(spoken[0].ids), ids)
+            finally:
+                tv_text.set_frontend("espeak")
+
+
+if __name__ == "__main__":
+    unittest.main()
