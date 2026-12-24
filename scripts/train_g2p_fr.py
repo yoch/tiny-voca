@@ -41,10 +41,17 @@ import os
 from pathlib import Path
 import random
 import re
+import sys
 import time
 
 import torch
 from torch.utils.data import DataLoader, Dataset, Sampler
+
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from g2p_fr_v4_data import V4TeacherResources, apply_v4_teacher_patches
 
 from tiny_voca.g2p_fr import (
     CHAR_TO_ID,
@@ -69,29 +76,60 @@ from tiny_voca.text import (
     SYMBOLS,
     UNK,
     VOWEL_SET,
+    frontend,
     phonemize,
+    set_frontend,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
+_V4_RESOURCES: V4TeacherResources | None = None
+
+
+def _init_v4_teacher(cache_dir: Path | None = None, download: bool = False) -> V4TeacherResources:
+    """Load V4 selective consensus + h-aspiré resources and install minimal teacher-only h-aspiré guard."""
+    global _V4_RESOURCES
+    res = V4TeacherResources.load(cache_dir=cache_dir, download=download)
+    _V4_RESOURCES = res
+    # Minimal h-aspiré liaison split (teacher-only): eSpeak NG 1.51 already handles 244/247
+    # h-aspiré words natively without splitting; splitting unnecessarily before other h-aspiré
+    # words causes eSpeak to read preceding clitics ("le", "un", "en", "très") in isolation
+    # with spurious primary stress! Only hameau(x), hérauts, and hype need an explicit split.
+    import tiny_voca.text as tv_text
+
+    tv_text._NO_LIAISON_SPLIT_RE = re.compile(
+        r"(?i)(?:(?<!\bvingt)\s+(?=\bet\b)|\s+(?=(?:hameaux?|hérauts|hype)\b))"
+    )
+    return res
 
 # ---------------------------------------------------------------------------
 # 1. Offline Teacher Pipeline (preserves all v4 rules + fixes remaining E01 limits)
 # ---------------------------------------------------------------------------
 
 _ALL_CAPS_WORD_RE = re.compile(r"\b[A-Z]{2,6}\b")
-_HAS_PROTECTED_UPPER_RE = re.compile(r"\b(?:[A-ZÀ-ÖØ-ÞŒ]{2,}|[B-XZ])\b")
+_HAS_PROTECTED_UPPER_RE = re.compile(r"\b(?:[A-ZÀ-ÖØ-ÞŒ]{2,}|[B-XZ]|Docker|React)\b")
 _TEACHER_ACRONYMS: dict[str, str] = {
     **_FR_ACRONYM_OVERRIDES,
     **{k.upper(): v for k, v in _EMAIL_LOCAL_INITIALISMS.items()},
     # Ensure vowel-bearing 2-letter ALL-CAPS initialisms spell cleanly letter-by-letter in eSpeak teacher.
+    # NOTE: "OS" inherits "ohèsse" from _FR_ACRONYM_OVERRIDES (no bogus <sp> in "l'OS").
     "UI": "u i",
     "UX": "u ikse",
     "AI": "a i",
     "AR": "a ère",
     "UK": "u ka",
-    "OS": "o èsse",
     "IP": "i pé",
+    "OK": "oké",
+    "PIN": "pine",
+    "DJ": "didjé",
 }
+# ccTLD 2-letter codes ONLY after "point " (from emails/URLs), never in ALL-CAPS prose like "HAUT DE GAMME"!
+_POINT_CCTLD_MAP: dict[str, str] = {
+    "FR": "èfe ère", "UK": "u ka", "CH": "cé ache", "BE": "bé heu", "DE": "dé heu",
+    "CA": "cé a", "IO": "i o", "EU": "heu u", "AI": "a i", "TV": "té vé",
+    "IT": "i té", "ES": "heu èsse", "NL": "ène èle", "JP": "ji pé",
+}
+_POINT_CCTLD_RE = re.compile(r"(?<=\bpoint )(" + "|".join(_POINT_CCTLD_MAP) + r")\b")
+_USB_VARIANT_RE = re.compile(r"\bUSB-([AC])\b")
 
 # Post-eSpeak word-level fixes for the remaining lexical defects in eSpeak NG 1.51.
 _ROSE_RE = re.compile(r"\brose(s)?\b", re.IGNORECASE)
@@ -165,13 +203,25 @@ _ET_CETERA_RE = re.compile(r"\bet\s+cetera\b\.?", re.IGNORECASE)
 
 _PLUS_NEG_MARKERS = frozenset({"ne", "n'", "n’", "jamais", "rien", "personne", "aucun", "aucune", "guère", "ni"})
 _PLUS_PREV_BLOCK = frozenset({"non", "pas", "jamais", "rien", "ni", "sans", "guère", "qui"})
+_PLUS_POS_PREV = frozenset({
+    "de", "en", "un", "le", "au", "peu", "beaucoup", "bien", "encore",
+    "fois", "jours", "heures", "minutes", "secondes", "euros", "dollars", "points", "ans", "mois", "mètres", "kilomètres",
+})
+_PLUS_EN_VERBS = frozenset({
+    "veux", "veut", "voudrais", "voudrait", "voulons", "voulez", "veulent",
+    "demande", "demandent", "faut", "donne", "donnent", "prends", "prend", "prenez", "prennent",
+    "offre", "offrent", "ajoute", "rajoute", "mérite", "méritent", "espérait", "racontais", "faire",
+})
 _PLUS_CLAUSE_END_PUNCT = frozenset({",", ".", "!", "?", ";", ":", "—", "…", ")"})
+_SENS_VERB_PREV1 = frozenset({"je", "tu", "me", "te", "vous", "nous", "m'", "m’", "t'", "t’", "ne", "n'", "n’", "y"})
+_SENS_VERB_OBJ = frozenset({"le", "la", "les", "l'", "l’", "en"})
+_SENS_VERB_SUBJ = frozenset({"je", "tu", "ne", "n'", "n’"})
 _SING_DETS = frozenset({"un", "une", "le", "la", "l'", "l’", "du", "au", "ce", "cet", "cette", "mon", "ton", "son", "notre", "votre", "leur", "quel", "quelle"})
 _ADJ_BEFORE = _SING_DETS | frozenset({"très", "trop", "plus", "moins", "assez", "si", "fort", "bien", "peu", "est", "était", "fut", "sera", "semble", "paraît", "reste", "devient"})
 _BUT_VERB_SUBJ = frozenset({"il", "elle", "on", "qui"})
 _BUT_NOUN_BEFORE = _SING_DETS | frozenset({"sans", "pour", "dans", "par", "beau", "grand", "seul", "unique", "premier", "dernier", "bon", "autre", "meilleur", "superbe"})
 _PLURAL_VERB_SUBJ = frozenset({"ils", "elles", "qui"})
-_SPACY_TRIGGER_WORDS = sorted({"but", "plus", *_ENT_ADJ_MAP.keys(), *_ENT_VERB_MAP.keys()}, key=len, reverse=True)
+_SPACY_TRIGGER_WORDS = sorted({"but", "plus", "sens", *_ENT_ADJ_MAP.keys(), *_ENT_VERB_MAP.keys()}, key=len, reverse=True)
 _SPACY_TRIGGER_RE = re.compile(r"\b(?:" + "|".join(re.escape(w) for w in _SPACY_TRIGGER_WORDS) + r")\b", re.IGNORECASE)
 
 
@@ -236,10 +286,18 @@ def apply_spacy_disambiguation(doc) -> str:
                     prev_was_ent_noun = None
                 else:
                     prev_was_ent_noun = None
+            elif low == "sens":
+                if prev1 in _SENS_VERB_PREV1 or (prev1 in _SENS_VERB_OBJ and prev2 in _SENS_VERB_SUBJ):
+                    rep = _preserve_case(tok.text, "sang")
+                prev_was_ent_noun = None
             elif low == "plus" and tok.pos_ == "ADV" and g_idx > 0:
                 at_clause_end = next_tok is None or next_tok.text in _PLUS_CLAUSE_END_PUNCT
                 if at_clause_end and prev1 not in _PLUS_PREV_BLOCK and not (sent_low & _PLUS_NEG_MARKERS):
-                    rep = _preserve_case(tok.text, "plusse")
+                    prev_tok = all_tokens[g_idx - 1]
+                    has_en = "en" in sent_low or "j'en" in sent_low or "d'en" in sent_low
+                    is_inf_verb = prev_tok.pos_ == "VERB" and prev1.endswith(("er", "ir", "re", "oir"))
+                    if prev1 in _PLUS_POS_PREV or (has_en and prev1 in _PLUS_EN_VERBS) or is_inf_verb:
+                        rep = _preserve_case(tok.text, "plusse")
                 prev_was_ent_noun = None
             else:
                 prev_was_ent_noun = None
@@ -252,30 +310,81 @@ def apply_spacy_disambiguation(doc) -> str:
 # CNRS Lexique383 + Wiktionary ipa-dict consensus (and ear-verified on v2f_fr5v_115k).
 # Applied ONLY in the offline teacher so the neural student surpasses eSpeak NG 1.51!
 _TEACHER_AUDITED_LEXICON: tuple[tuple[re.Pattern[str], str], ...] = (
-    # Silent final -ct (eSpeak says /kt/ on respect/aspect/suspect/instinct/distinct/succinct)
+    # Silent final -ct (eSpeak says /kt/ on respect/aspect/suspect/instinct/distinct and Italian /sutʃin/ on succinct)
     (re.compile(r"\brespects?\b", re.IGNORECASE), "respè"),
     (re.compile(r"\baspects?\b", re.IGNORECASE), "aspè"),
     (re.compile(r"\bsuspects?\b", re.IGNORECASE), "suspè"),
     (re.compile(r"\bcirconspects?\b", re.IGNORECASE), "circonspè"),
     (re.compile(r"\binstincts?\b", re.IGNORECASE), "instin"),
     (re.compile(r"\bdistincts?\b", re.IGNORECASE), "distin"),
-    (re.compile(r"\bsuccincts?\b", re.IGNORECASE), "succin"),
-    # Silent final consonants & loanwords where eSpeak 1.51 errs
+    (re.compile(r"\bsuccincts?\b", re.IGNORECASE), "sucsain"),
+    # Silent final consonants & French dictionary traps verified against Lexique383 + ipa-dict
     (re.compile(r"\blaids?\b", re.IGNORECASE), "lai"),
     (re.compile(r"\bporcs?\b(?!-)", re.IGNORECASE), "por"),
     (re.compile(r"\bsourcils?\b", re.IGNORECASE), "sourci"),
+    (re.compile(r"\bpersils?\b", re.IGNORECASE), "persi"),
+    (re.compile(r"\bfournils?\b", re.IGNORECASE), "fourni"),
+    (re.compile(r"\btachycardies?\b", re.IGNORECASE), "takicardie"),
+    (re.compile(r"\bcholéras?\b", re.IGNORECASE), "koléra"),
+    (re.compile(r"\bcholestérols?\b", re.IGNORECASE), "kolestérol"),
+    (re.compile(r"\bécholalies?\b", re.IGNORECASE), "ékolalie"),
+    (re.compile(r"\bbacilles?\b", re.IGNORECASE), "bacile"),
+    (re.compile(r"\bcodicilles?\b", re.IGNORECASE), "codicile"),
+    (re.compile(r"\bquartz\b", re.IGNORECASE), "kouartse"),
+    (re.compile(r"\bubiquités?\b", re.IGNORECASE), "ubikuité"),
+    (re.compile(r"\bcalvities?\b", re.IGNORECASE), "calvicie"),
+    (re.compile(r"\bsatiétés?\b", re.IGNORECASE), "saciété"),
+    (re.compile(r"\bprognathes?\b", re.IGNORECASE), "prognate"),
+    # Interjection "ben" (/bɛ̃/) — case-sensitive to protect proper names ("Big Ben", "Ben est parti")
+    (re.compile(r"\bben\b"), "bain"),
+    (re.compile(r"\bBen\b(?=\s+(?:oui|non|voyons|alors|si|ça|quoi|tiens)\b|,)"), "Bain"),
+    # Loanwords & modern tech terms (rhotic French pronunciation, zero UK r-dropping / CamelCase split)
     (re.compile(r"\bbarmans?\b", re.IGNORECASE), "barmane"),
+    (re.compile(r"\byes\b", re.IGNORECASE), "yèsse"),
+    (re.compile(r"\bpizzas?\b", re.IGNORECASE), "pitza"),
+    (re.compile(r"\bfjords?\b", re.IGNORECASE), "fiorde"),
+    (re.compile(r"\bhoodies?\b", re.IGNORECASE), "houdi"),
+    (re.compile(r"\bReact\b"), "riakte"),
+    (re.compile(r"\bKubernetes\b", re.IGNORECASE), "koubèrnétèsse"),
+    (re.compile(r"\bdatasets?\b", re.IGNORECASE), "datassète"),
+    (re.compile(r"\bpipelines?\b", re.IGNORECASE), "païplaïne"),
+    (re.compile(r"\biPhones?\b", re.IGNORECASE), "aïfone"),
+    (re.compile(r"\biPads?\b", re.IGNORECASE), "aïpade"),
+    (re.compile(r"\bMacBooks?\b", re.IGNORECASE), "makbouque"),
+    (re.compile(r"\bYouTube\b", re.IGNORECASE), "youtoube"),
+    (re.compile(r"\bJavaScript\b", re.IGNORECASE), "djavaskripte"),
+    (re.compile(r"\bTypeScript\b", re.IGNORECASE), "taïpeskripte"),
+    (re.compile(r"\bframeworks?\b", re.IGNORECASE), "frémoueurque"),
+    (re.compile(r"\bworkflows?\b", re.IGNORECASE), "oueurkflo"),
+    (re.compile(r"\bbrainstormings?\b", re.IGNORECASE), "bréïnestorminng"),
+    (re.compile(r"\bnewsletters?\b", re.IGNORECASE), "niouzlèteur"),
+    (re.compile(r"\b(?:tee|t)-shirts?\b", re.IGNORECASE), "ticheurte"),
+    (re.compile(r"\bsweaters?\b", re.IGNORECASE), "souiteur"),
+    (re.compile(r"\bpull-?overs?\b", re.IGNORECASE), "pulovère"),
+    (re.compile(r"\bblazers?\b", re.IGNORECASE), "blazère"),
+    (re.compile(r"\bburgers?\b", re.IGNORECASE), "beurgueur"),
+    (re.compile(r"\bleaders?\b", re.IGNORECASE), "lideur"),
 )
-_GN_NI_VOWEL_RE = re.compile(r"ni[aeiouyàâäéèêëîïôöùûüœ]", re.IGNORECASE)
+_MANAGER_NOUN_RE = re.compile(
+    r"\b(le|la|un|une|les|des|du|au|aux|ce|cet|ces|mon|ton|son|notre|votre|leur|bon|grand|nouveau|nouvelle|vrai|ancien|jeune)(\s+)managers?\b",
+    re.IGNORECASE,
+)
+_GN_NI_VOWEL_RE = re.compile(r"ni(?:[aeiouyàâäéèêëîïôöùûüœ](?!s?\b)|e[a-zà-öø-ÿ])", re.IGNORECASE)
+# Anchored hard-/ɡn/ stems (handles elided clitics like "d'ignition", never touches dignité/indignité/ignominie!).
+_GN_HARD_RE = re.compile(r"^(?:(?:[cdjlmnst]|qu)')?(?:cognit|ignit|ignifug|magnat|gneiss|gnos|inexpugnabl|prognath)", re.IGNORECASE)
+_AI_DIPHTHONG_TECH_RE = re.compile(r"^(?:(?:[cdjlmnst]|qu)')?(?:pipelines?|iphones?|ipads?|typescript)$", re.IGNORECASE)
 _ABS_OBS_WORD_RE = re.compile(r"^(?:ab|ob|sub)(?:s|t)", re.IGNORECASE)
 _CAP_ACCENT_STRIP = str.maketrans("ÀÂÄÇÉÈÊËÎÏÔÖÙÛÜ", "AAACEEEEIIOOUUU")
 
 
 def _prepare_teacher_pre_spacy(norm_text: str) -> str:
     """Apply acronym, lexicon, audited eSpeak fixes, quatre-vingt, etc., and rose/rôse teacher overrides."""
-    out = _ALL_CAPS_WORD_RE.sub(lambda m: _TEACHER_ACRONYMS.get(m[0], m[0]), norm_text)
+    out = _USB_VARIANT_RE.sub(lambda m: "uèssebécé" if m[1] == "C" else "uèssebéa", norm_text)
+    out = _POINT_CCTLD_RE.sub(lambda m: _POINT_CCTLD_MAP[m[1]], out)
+    out = _ALL_CAPS_WORD_RE.sub(lambda m: _TEACHER_ACRONYMS.get(m[0], m[0]), out)
     for pat, repl in _FR_LEXICON_OVERRIDES:
         out = pat.sub(repl, out)
+    out = _MANAGER_NOUN_RE.sub(lambda m: f"{m[1]}{m[2]}{_preserve_case(m[0].split()[-1], 'manadjeur')}", out)
     for pat, repl in _TEACHER_AUDITED_LEXICON:
         out = pat.sub(lambda m, r=repl: _preserve_case(m[0], r), out)
     out = _QUATRE_VINGT_RE.sub(lambda m: _QUATRE_VINGT_MAP[m[1].lower()], out)
@@ -327,79 +436,131 @@ def _post_fix_teacher_phonemes(raw_norm: str, symbols: list[str], stress: list[i
     has_abs_obs = any(_ABS_OBS_WORD_RE.match(w) for w in low_words)
     has_bungalow = any(w in ("bungalow", "bungalows") for w in low_words)
     has_souhait = any(w.startswith("souhait") for w in low_words)
-    if not (has_jeune or has_gn or has_compagnie or has_abs_obs or has_bungalow or has_souhait):
-        return symbols, stress
+    has_ai_tech = any(_AI_DIPHTHONG_TECH_RE.match(w) for w in low_words)
+    if has_jeune or has_gn or has_compagnie or has_abs_obs or has_bungalow or has_souhait or has_ai_tech:
+        # 1. Patch compagnie(s): [k, ɔ̃, p, a, n, i] -> [k, ɔ̃, p, a, ɲ, i]
+        if has_compagnie:
+            for a, b in _word_spans(symbols):
+                if symbols[a:b] == ["k", "ɔ̃", "p", "a", "n", "i"]:
+                    symbols[a + 4] = "ɲ"
 
-    # 1. Patch compagnie(s): [k, ɔ̃, p, a, n, i] -> [k, ɔ̃, p, a, ɲ, i]
-    if has_compagnie:
-        for a, b in _word_spans(symbols):
-            if symbols[a:b] == ["k", "ɔ̃", "p", "a", "n", "i"]:
-                symbols[a + 4] = "ɲ"
+        # 2. Patch French gn words:
+        #    - Soft gn -> [ɲ] (never touching ni+V words like panier/manière OR anchored hard-gn words like cognitif/ignition!)
+        #    - Hard gn (cognitif, cognition, ignition, ignifuge, magnat, gneiss, gnose, inexpugnable) -> [ɡ, n]
+        if has_gn:
+            has_hard_gn = any(_GN_HARD_RE.match(w) for w in low_words)
+            has_ni_vowel = any(_GN_NI_VOWEL_RE.search(w) for w in low_words)
+            spans = _word_spans(symbols)
+            if has_hard_gn:
+                if len(spans) == len(low_words):
+                    for (a, b), w in reversed(list(zip(spans, low_words))):
+                        seg = symbols[a:b]
+                        if _GN_HARD_RE.match(w):
+                            for k in range(len(seg) - 1, -1, -1):
+                                idx = a + k
+                                if seg[k] == "ɲ":
+                                    st_g = stress[idx]
+                                    symbols = symbols[:idx] + ["ɡ", "n"] + symbols[idx + 1 :]
+                                    stress = stress[:idx] + [0, st_g] + stress[idx + 1 :]
+                                elif k >= 1 and seg[k - 1] == "n" and seg[k] == "j" and (k < 2 or seg[k - 2] != "ɡ"):
+                                    st_g = max(stress[idx - 1], stress[idx])
+                                    symbols = symbols[: idx - 1] + ["ɡ", "n"] + symbols[idx + 1 :]
+                                    stress = stress[: idx - 1] + [0, st_g] + stress[idx + 1 :]
+                        elif "gn" in w and not _GN_NI_VOWEL_RE.search(w):
+                            for k in range(len(seg) - 2, -1, -1):
+                                if seg[k] == "n" and seg[k + 1] == "j":
+                                    idx = a + k
+                                    st_nj = max(stress[idx], stress[idx + 1])
+                                    symbols = symbols[:idx] + ["ɲ"] + symbols[idx + 2 :]
+                                    stress = stress[:idx] + [st_nj] + stress[idx + 2 :]
+                elif all(_GN_HARD_RE.match(w) for w in low_words if "gn" in w):
+                    for a, b in reversed(spans):
+                        seg = symbols[a:b]
+                        for k in range(len(seg) - 1, -1, -1):
+                            idx = a + k
+                            if seg[k] == "ɲ":
+                                st_g = stress[idx]
+                                symbols = symbols[:idx] + ["ɡ", "n"] + symbols[idx + 1 :]
+                                stress = stress[:idx] + [0, st_g] + stress[idx + 1 :]
+                            elif k >= 1 and seg[k - 1] == "n" and seg[k] == "j" and (k < 2 or seg[k - 2] != "ɡ"):
+                                st_g = max(stress[idx - 1], stress[idx])
+                                symbols = symbols[: idx - 1] + ["ɡ", "n"] + symbols[idx + 1 :]
+                                stress = stress[: idx - 1] + [0, st_g] + stress[idx + 1 :]
+            elif not has_ni_vowel:
+                # Safe to collapse [n, j] -> [ɲ] across spans (work backwards so slice indices stay valid).
+                for a, b in reversed(spans):
+                    seg = symbols[a:b]
+                    for k in range(len(seg) - 2, -1, -1):
+                        if seg[k] == "n" and seg[k + 1] == "j":
+                            idx = a + k
+                            st_nj = max(stress[idx], stress[idx + 1])
+                            symbols = symbols[:idx] + ["ɲ"] + symbols[idx + 2 :]
+                            stress = stress[:idx] + [st_nj] + stress[idx + 2 :]
+            elif len(spans) == len(low_words):
+                for (a, b), w in reversed(list(zip(spans, low_words))):
+                    if "gn" not in w or _GN_NI_VOWEL_RE.search(w):
+                        continue
+                    seg = symbols[a:b]
+                    for k in range(len(seg) - 2, -1, -1):
+                        if seg[k] == "n" and seg[k + 1] == "j":
+                            idx = a + k
+                            st_nj = max(stress[idx], stress[idx + 1])
+                            symbols = symbols[:idx] + ["ɲ"] + symbols[idx + 2 :]
+                            stress = stress[:idx] + [st_nj] + stress[idx + 2 :]
 
-    # 2. Patch French gn words where eSpeak emitted [n, j] instead of [ɲ] (never touching ni+V words like panier/manière!).
-    if has_gn:
-        has_ni_vowel = any(_GN_NI_VOWEL_RE.search(w) for w in low_words)
-        spans = _word_spans(symbols)
-        if not has_ni_vowel:
-            # Safe to collapse [n, j] -> [ɲ] across spans (work backwards so slice indices stay valid).
-            for a, b in reversed(spans):
+        # 3. Patch voicing assimilation ab/ob/sub + s/t -> [p, s] / [p, t]
+        if has_abs_obs:
+            for a, b in _word_spans(symbols):
                 seg = symbols[a:b]
-                for k in range(len(seg) - 2, -1, -1):
-                    if seg[k] == "n" and seg[k + 1] == "j":
-                        idx = a + k
-                        st_nj = max(stress[idx], stress[idx + 1])
-                        symbols = symbols[:idx] + ["ɲ"] + symbols[idx + 2 :]
-                        stress = stress[:idx] + [st_nj] + stress[idx + 2 :]
-        elif len(spans) == len(low_words):
-            for (a, b), w in reversed(list(zip(spans, low_words))):
-                if "gn" not in w or _GN_NI_VOWEL_RE.search(w):
-                    continue
+                if len(seg) >= 3 and seg[0] in ("a", "ɔ", "o", "s") and "b" in seg[:4]:
+                    for k in range(min(4, len(seg) - 1)):
+                        if seg[k] == "b" and seg[k + 1] in ("s", "t"):
+                            symbols[a + k] = "p"
+                            break
+
+        # 4. Patch bungalow(s): [b, œ, ŋ, ɡ, a, l, o] -> [b, œ̃, ɡ, a, l, o]
+        if has_bungalow:
+            for a, b in reversed(_word_spans(symbols)):
+                if symbols[a:b] == ["b", "œ", "ŋ", "ɡ", "a", "l", "o"]:
+                    st_v = max(stress[a + 1], stress[a + 2])
+                    symbols = symbols[: a + 1] + ["œ̃"] + symbols[a + 3 :]
+                    stress = stress[: a + 1] + [st_v] + stress[a + 3 :]
+
+        # 5. Patch souhait*: [s, u, ɛ|e, t, ...] -> [s, w, ɛ|e, t, ...]
+        if has_souhait:
+            for a, b in _word_spans(symbols):
                 seg = symbols[a:b]
-                for k in range(len(seg) - 2, -1, -1):
-                    if seg[k] == "n" and seg[k + 1] == "j":
-                        idx = a + k
-                        st_nj = max(stress[idx], stress[idx + 1])
-                        symbols = symbols[:idx] + ["ɲ"] + symbols[idx + 2 :]
-                        stress = stress[:idx] + [st_nj] + stress[idx + 2 :]
+                if len(seg) >= 4 and seg[0] == "s" and seg[1] == "u" and seg[2] in ("ɛ", "e") and seg[3] == "t":
+                    symbols[a + 1] = "w"
 
-    # 3. Patch voicing assimilation ab/ob/sub + s/t -> [p, s] / [p, t]
-    if has_abs_obs:
-        for a, b in _word_spans(symbols):
-            seg = symbols[a:b]
-            if len(seg) >= 3 and seg[0] in ("a", "ɔ", "o", "s") and "b" in seg[:4]:
-                for k in range(min(4, len(seg) - 1)):
-                    if seg[k] == "b" and seg[k + 1] in ("s", "t"):
-                        symbols[a + k] = "p"
-                        break
+        # 6. Patch jeune(s) [ʒ, ø, n] (and liaison form [ʒ, ø, n, z] before vowel) -> /œ/.
+        if has_jeune:
+            spans = _word_spans(symbols)
+            if not has_jeune_circ:
+                for a, b in spans:
+                    seg = symbols[a:b]
+                    if seg == ["ʒ", "ø", "n"] or seg == ["ʒ", "ø", "n", "z"]:
+                        symbols[a + 1] = "œ"
+            elif len(spans) == len(low_words):
+                for (a, b), w in zip(spans, low_words):
+                    seg = symbols[a:b]
+                    if w in ("jeune", "jeunes") and (seg == ["ʒ", "ø", "n"] or seg == ["ʒ", "ø", "n", "z"]):
+                        symbols[a + 1] = "œ"
 
-    # 4. Patch bungalow(s): [b, œ, ŋ, ɡ, a, l, o] -> [b, œ̃, ɡ, a, l, o]
-    if has_bungalow:
-        for a, b in reversed(_word_spans(symbols)):
-            if symbols[a:b] == ["b", "œ", "ŋ", "ɡ", "a", "l", "o"]:
-                st_v = max(stress[a + 1], stress[a + 2])
-                symbols = symbols[: a + 1] + ["œ̃"] + symbols[a + 3 :]
-                stress = stress[: a + 1] + [st_v] + stress[a + 3 :]
+        # 7. Patch English /aj/ diphthongs on pipeline / iPhone / iPad / TypeScript where eSpeak reads "aï" as [a, i]
+        if has_ai_tech:
+            spans = _word_spans(symbols)
+            if len(spans) == len(low_words):
+                for (a, b), w in zip(spans, low_words):
+                    if not _AI_DIPHTHONG_TECH_RE.match(w):
+                        continue
+                    for k in range(a, b - 1):
+                        if symbols[k] == "a" and symbols[k + 1] == "i":
+                            symbols[k + 1] = "j"
 
-    # 5. Patch souhait*: [s, u, ɛ|e, t, ...] -> [s, w, ɛ|e, t, ...]
-    if has_souhait:
-        for a, b in _word_spans(symbols):
-            seg = symbols[a:b]
-            if len(seg) >= 4 and seg[0] == "s" and seg[1] == "u" and seg[2] in ("ɛ", "e") and seg[3] == "t":
-                symbols[a + 1] = "w"
-
-    # 6. Patch jeune(s) [ʒ, ø, n] (and liaison form [ʒ, ø, n, z] before vowel) -> /œ/.
-    if has_jeune:
-        spans = _word_spans(symbols)
-        if not has_jeune_circ:
-            for a, b in spans:
-                seg = symbols[a:b]
-                if seg == ["ʒ", "ø", "n"] or seg == ["ʒ", "ø", "n", "z"]:
-                    symbols[a + 1] = "œ"
-        elif len(spans) == len(low_words):
-            for (a, b), w in zip(spans, low_words):
-                seg = symbols[a:b]
-                if w in ("jeune", "jeunes") and (seg == ["ʒ", "ø", "n"] or seg == ["ʒ", "ø", "n", "z"]):
-                    symbols[a + 1] = "œ"
+    # 8. V4 Helium-audited patches: split affricates t ʃ / d ʒ, 100 Latin/foreign locutions,
+    #    ~225 rhotic loanwords (case/POS-guarded), and selective Lexique383==Wiktionary consensus.
+    symbols, stress = apply_v4_teacher_patches(raw_norm, symbols, stress, _V4_RESOURCES)
     return symbols, stress
 
 
@@ -463,6 +624,8 @@ def _load_protected_exclusions(extra_paths: list[Path] | None = None) -> tuple[s
         ROOT / "tests/french_golden_cases.json",
         ROOT / "tests/french_simple_cases.json",
         ROOT / "tests/french_e02_prosody_sentences.json",
+        ROOT / "tests/french_g2p_v3_probe.json",
+        ROOT / "tests/french_g2p_v4_probe.json",
     ]
     for path in default_json_files + list(extra_paths or []):
         if not path.exists():
@@ -520,8 +683,15 @@ def _teacher_phonemize_norm(norm: str, teacher_in: str) -> tuple[list[str], list
     return syms, ids, st
 
 
-def check_teacher(use_spacy_pos: bool = False, spacy_model: str = "fr_core_news_md") -> dict:
+def check_teacher(
+    use_spacy_pos: bool = False,
+    spacy_model: str = "fr_core_news_md",
+    v4_cache_dir: Path | None = None,
+) -> dict:
     """Measure the exact offline teacher ceiling on E01 (272 cases) before distillation."""
+    set_frontend("espeak")
+    assert frontend() == "espeak", f"teacher must run on espeak, got {frontend()!r}"
+    _init_v4_teacher(cache_dir=v4_cache_dir, download=v4_cache_dir is not None)
     # Fail fast if eSpeak NG is missing.
     phonemize("Bonjour.")
     nlp = _load_spacy(spacy_model) if use_spacy_pos else None
@@ -558,7 +728,10 @@ def check_teacher(use_spacy_pos: bool = False, spacy_model: str = "fr_core_news_
     }
 
 
-def _worker_init_fast_espeak(use_libespeak: bool) -> None:
+def _worker_init_fast_espeak(use_libespeak: bool, v4_cache_dir: str | None = None) -> None:
+    set_frontend("espeak")
+    assert frontend() == "espeak", f"worker must run on espeak, got {frontend()!r}"
+    _init_v4_teacher(cache_dir=Path(v4_cache_dir) if v4_cache_dir else None, download=False)
     if use_libespeak:
         import tiny_voca.text as tv_text
         tv_text.espeak_executable = lambda: None
@@ -595,6 +768,9 @@ def _probe_libespeak_parity() -> bool:
     """Return True if in-process libespeak-ng via ctypes is available and matches CLI output bit-for-bit."""
     import tiny_voca.text as tv_text
 
+    set_frontend("espeak")
+    assert frontend() == "espeak", f"libespeak probe must run on espeak, got {frontend()!r}"
+
     probes = ["Bonjour !", "Voir fig. 2.", "etc.", "Les enfants jouent à 14h30."]
     cli_outs = [phonemize(p) for p in probes]
     orig_exec = tv_text.espeak_executable
@@ -624,8 +800,12 @@ def build_dataset(
     exclude_files: list[Path] | None = None,
     workers: int = 0,
     json_out: Path | None = None,
+    v4_cache_dir: Path | None = None,
 ) -> dict:
     # Fail fast if eSpeak NG is unavailable so we never exit 0 with 0 rows.
+    set_frontend("espeak")
+    assert frontend() == "espeak", f"build_dataset teacher must run on espeak, got {frontend()!r}"
+    _init_v4_teacher(cache_dir=v4_cache_dir, download=v4_cache_dir is not None)
     phonemize("Bonjour.")
     use_libespeak = _probe_libespeak_parity()
 
@@ -698,11 +878,12 @@ def build_dataset(
         if n_workers > 1 and len(items) >= 200:
             chunk_size = max(100, (len(items) + n_workers * 8 - 1) // (n_workers * 8))
             chunks = [items[i : i + chunk_size] for i in range(0, len(items), chunk_size)]
+            v4_cache_arg = str(v4_cache_dir) if v4_cache_dir is not None else None
             with ProcessPoolExecutor(
                 max_workers=n_workers,
                 mp_context=multiprocessing.get_context("spawn"),
                 initializer=_worker_init_fast_espeak,
-                initargs=(use_libespeak,),
+                initargs=(use_libespeak, v4_cache_arg),
             ) as pool:
                 futs = [pool.submit(_worker_phonemize_chunk, ch, upsample) for ch in chunks]
                 for fut in futs:
@@ -710,7 +891,7 @@ def build_dataset(
                     out_rows.extend(ch_rows)
                     counts.update(ch_counts)
         else:
-            _worker_init_fast_espeak(use_libespeak)
+            _worker_init_fast_espeak(use_libespeak, str(v4_cache_dir) if v4_cache_dir is not None else None)
             ch_rows, ch_counts = _worker_phonemize_chunk(items, upsample)
             out_rows.extend(ch_rows)
             counts.update(ch_counts)
@@ -1240,6 +1421,7 @@ def main() -> None:
     c = sub.add_parser("check-teacher")
     c.add_argument("--use-spacy-pos", action="store_true")
     c.add_argument("--spacy-model", default="fr_core_news_md")
+    c.add_argument("--v4-cache-dir", type=Path, default=None)
     c.add_argument("--json-out", type=Path, default=None)
 
     b = sub.add_parser("build-data")
@@ -1256,6 +1438,7 @@ def main() -> None:
     b.add_argument("--seed", type=int, default=42)
     b.add_argument("--exclude", type=Path, nargs="*", default=[])
     b.add_argument("--workers", type=int, default=0, help="Worker processes for eSpeak distillation (0=auto up to 4)")
+    b.add_argument("--v4-cache-dir", type=Path, default=None)
     b.add_argument("--json-out", type=Path, default=None)
 
     t = sub.add_parser("train")
@@ -1293,7 +1476,7 @@ def main() -> None:
 
     args = p.parse_args()
     if args.cmd == "check-teacher":
-        report = check_teacher(args.use_spacy_pos, args.spacy_model)
+        report = check_teacher(args.use_spacy_pos, args.spacy_model, v4_cache_dir=args.v4_cache_dir)
         payload = json.dumps(report, indent=2, ensure_ascii=False)
         if args.json_out is not None:
             args.json_out.parent.mkdir(parents=True, exist_ok=True)
@@ -1315,6 +1498,7 @@ def main() -> None:
             exclude_files=args.exclude,
             workers=args.workers,
             json_out=args.json_out,
+            v4_cache_dir=args.v4_cache_dir,
         )
     elif args.cmd == "train":
         train(args)

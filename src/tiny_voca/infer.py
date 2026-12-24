@@ -51,16 +51,26 @@ def load_model(path, device="cpu", check_frontend=True):
 
 
 def match_frontend(path):
-    """Select the front end the checkpoint was trained with."""
+    """Select a front end whose vocabulary fingerprint matches the checkpoint.
+
+    When the active backend already shares the checkpoint's vocabulary fingerprint
+    (true for both ``neural`` and ``espeak`` on format-4 French checkpoints), keep it
+    instead of switching back to eSpeak.
+    """
     wanted = torch.load(path, map_location="cpu", weights_only=True)["frontend"]["fingerprint"]
+    current = frontend()
+    if frontend_fingerprint() == wanted:
+        return current
     for name in FRONTENDS:
+        if name == current:
+            continue
         set_frontend(name)
         try:
             if frontend_fingerprint() == wanted:
                 return name
         except ImportError:
             continue
-    set_frontend(FRONTENDS[0])
+    set_frontend(current)
     return None
 
 

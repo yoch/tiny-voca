@@ -9,6 +9,7 @@ ConvNeXt) so weights pack directly into the same GGUF Q8_0 / ONNX runtime.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+import hashlib
 import inspect
 from pathlib import Path
 import re
@@ -34,7 +35,15 @@ from .text import (
 )
 
 # Bump whenever Micro-TN rules change so exported GGUF/ONNX metadata tracks parity.
-MICRO_TN_VERSION = 4
+MICRO_TN_VERSION = 5
+
+# Default pretrained neural FrenchG2P weights hosted on Hugging Face (Apache-2.0, zero eSpeak).
+# PyTorch FP32 checkpoint (~5.0 MB): requires no extra runtime beyond torch and is bit-exact across CPUs.
+DEFAULT_G2P_ID = "g2p_4blk_wide_v4"
+DEFAULT_G2P_REPO = "ymelka/tiny-voca-french"
+DEFAULT_G2P_REVISION = "cb6769a5aca83a76a1a620aa0691aba74a0bd80d"
+DEFAULT_G2P_FILENAME = "g2p/g2p_4blk_wide_v4_best.pt"
+DEFAULT_G2P_SHA256 = "398e91aac292688e22159c36a75e674e10de8229aa31e4179829c21a159f5f99"
 
 # ---------------------------------------------------------------------------
 # 1. Input character vocabulary (case-sensitive French orthography + punct)
@@ -202,6 +211,7 @@ _FR_INTL_PHONE_RE = re.compile(r"(?<!\w)\+(33|32|41|352|1)[\s.\-]?(\d)[\s.\-](\d
 _EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+\-]+)@([A-Za-z0-9.\-]+\.[A-Za-z]{2,})\b")
 _URL_RE = re.compile(r"\bhttps?://([A-Za-z0-9.\-]+[A-Za-z0-9\-](?:/(?:[^\s,;)]*[^\s,;).!?])?)?)")
 _EMAIL_LOCAL_INITIALISMS = frozenset({"dpo", "rh", "drh", "sav", "ceo", "cto", "pdg", "hr", "it"})
+_CCTLD_INITIALISMS = frozenset({"fr", "uk", "ch", "be", "de", "ca", "io", "eu", "ai", "tv", "it", "es", "nl", "jp"})
 _CAP_SENTENCE_START_RE = re.compile(r"""^\s+["'“‘(\[«]?[A-ZÀ-ÖØ-ÞŒŸ]""")
 
 _FR_MONTH_AFTER_DAY = (
@@ -535,6 +545,10 @@ def prepare_french_structure_for_g2p(text: str) -> str:
     text = re.sub(r"\bDr\.?\s+(?=[A-ZÀ-ÖØ-ÞŒ])", "Docteur ", text)
     text = re.sub(r"\bAv\.\s+(?=(?:[A-ZÀ-ÖØ-ÞŒ]|(?:de|du|des)\s|d['’]|l['’]))(?!J\.-?C)", "Avenue ", text)
     text = re.sub(r"\bav\.\s+(?=(?:[A-ZÀ-ÖØ-ÞŒ]|(?:de|du|des)\s|d['’]|l['’]))(?!J\.-?C)", "avenue ", text)
+    text = re.sub(r"\bBd\.\s+(?=(?:[A-ZÀ-ÖØ-ÞŒ]|(?:de|du|des)\s|d['’]|l['’]))", "Boulevard ", text)
+    text = re.sub(r"\bbd\.\s+(?=(?:[A-ZÀ-ÖØ-ÞŒ]|(?:de|du|des)\s|d['’]|l['’]))", "boulevard ", text)
+    text = re.sub(r"\bSt\.\s+(?=[A-ZÀ-ÖØ-ÞŒ])", "Saint ", text)
+    text = re.sub(r"\bSte\.\s+(?=[A-ZÀ-ÖØ-ÞŒ])", "Sainte ", text)
     text = re.sub(r"\bBât\.\s*", "Bâtiment ", text)
     text = re.sub(r"\bbât\.\s*", "bâtiment ", text)
     text = re.sub(r"\bEsc\.\s*", "Escalier ", text)
@@ -555,12 +569,14 @@ def prepare_french_structure_for_g2p(text: str) -> str:
     text = re.sub(r"\bav\.\s*J\.-?C\.?", _keep_dot("avant Jésus-Christ"), text)
     text = re.sub(r"\bap\.\s*J\.-?C\.?", _keep_dot("après Jésus-Christ"), text)
     text = re.sub(r"\bpar\s+ex\.", "par exemple", text)
+    text = re.sub(r"\b[Cc]f\.\s*", "confère ", text)
     text = re.sub(r"\betc\.", _keep_dot("et cetera"), text)
     text = re.sub(r"\bhab\./", "habitants par ", text)
     text = re.sub(r"\bp\.\s*(?=\d)", "page ", text)
     text = re.sub(r"\bfig\.\s*(?=\d)", "figure ", text)
     text = re.sub(r"\bvol\.\s*(?=\d)", "volume ", text)
-    text = re.sub(r"\bchap\.\s*(?=\d)", "chapitre ", text)
+    text = re.sub(r"\bChap\.\s*(?=\d|[IVX]+\b)", "Chapitre ", text)
+    text = re.sub(r"\bchap\.\s*(?=\d|[IVX]+\b)", "chapitre ", text)
     text = re.sub(r"\benv\.\s*(?=\d)", "environ ", text)
     return text
 
@@ -583,6 +599,8 @@ def normalize_french_for_g2p(text: str) -> str:
     text = re.sub(r"(?<!\d)¾", "3/4", text)
     text = re.sub(r"(?<!\d)⅓", "1/3", text)
     text = re.sub(r"(?<!\d)⅔", "2/3", text)
+    text = re.sub(rf"({_UNIT_NUM})\s*m[³3]/s(?![\w²³])", lambda m: _format_unit(m[1], "mètre cube par seconde", "mètres cubes par seconde"), text)
+    text = re.sub(rf"({_UNIT_NUM})\s*m[³3]/h(?![\w²³])", lambda m: _format_unit(m[1], "mètre cube par heure", "mètres cubes par heure"), text)
     text = re.sub(rf"({_UNIT_NUM})\s*km²(?![\w²³])", lambda m: _format_unit(m[1], "kilomètre carré", "kilomètres carrés"), text)
     text = re.sub(rf"({_UNIT_NUM})\s*cm²(?![\w²³])", lambda m: _format_unit(m[1], "centimètre carré", "centimètres carrés"), text)
     text = re.sub(rf"({_UNIT_NUM})\s*mm²(?![\w²³])", lambda m: _format_unit(m[1], "millimètre carré", "millimètres carrés"), text)
@@ -610,9 +628,16 @@ def normalize_french_for_g2p(text: str) -> str:
     text = re.sub(r"\b([Gg]rand)'(?=[bcdfghjklmnpqrstvwxzçBDFGHJKLMNPQRSTVWXZÇ])", r"\1-", text)
 
     # 2. Emails, URLs & phone numbers (preserving leading zeros & speakable separators).
+    def _clean_domain(dom: str) -> str:
+        parts = dom.split(".")
+        if len(parts) >= 2 and parts[-1].lower() in _CCTLD_INITIALISMS:
+            parts[-1] = parts[-1].upper()
+        return " point ".join(p.replace("-", " tiret ") for p in parts)
+
     def _clean_url_host(host: str) -> str:
-        host = re.sub(r"^www\.", "trois double vé point ", host, flags=re.IGNORECASE)
-        return host.replace(".", " point ").replace("-", " tiret ")
+        if re.match(r"^www\.", host, flags=re.IGNORECASE):
+            return "trois double vé point " + _clean_domain(host[4:])
+        return _clean_domain(host)
 
     def _email_sub(m: re.Match[str]) -> str:
         raw_user = m[1]
@@ -620,7 +645,7 @@ def normalize_french_for_g2p(text: str) -> str:
             user = raw_user.upper()
         else:
             user = raw_user.replace(".", " point ").replace("_", " ").replace("-", " tiret ")
-        dom = m[2].replace(".", " point ").replace("-", " tiret ")
+        dom = _clean_domain(m[2])
         return f"{user} arobase {dom}"
 
     def _url_sub(m: re.Match[str]) -> str:
@@ -679,10 +704,15 @@ def normalize_french_for_g2p(text: str) -> str:
         flags=re.IGNORECASE,
     )
 
-    # 5. Fractions, dimensions (4x4) & multipliers (1/2 heure, 3/4, 24h/24, 7j/7, 2x).
+    # 5. Fractions, dimensions (4x4) & multipliers (1/2 heure, 1/2 L, 1/2 kg, 3/4, 24h/24, 7j/7, 2x).
     text = re.sub(r"\b24\s*h\s*/\s*24\b", "vingt-quatre heures sur vingt-quatre", text, flags=re.IGNORECASE)
     text = re.sub(r"\b7\s*j\s*/\s*7\b", "sept jours sur sept", text, flags=re.IGNORECASE)
-    text = re.sub(r"(?<![\d,.])1(?:/|\u2044)2\s+heure\b", "une demi-heure", text, flags=re.IGNORECASE)
+    text = re.sub(r"(?<![\d,.])1(?:/|\u2044)2\s*(?:heure|h)\b(?!['’ʼ])", "une demi-heure", text, flags=re.IGNORECASE)
+    text = re.sub(r"(?<![\d,.])1(?:/|\u2044)2\s*[Ll]\b(?!['’ʼ])", "un demi-litre", text)
+    text = re.sub(r"(?<![\d,.])1(?:/|\u2044)4\s*[Ll]\b(?!['’ʼ])", "un quart de litre", text)
+    text = re.sub(r"(?<![\d,.])3(?:/|\u2044)4\s*[Ll]\b(?!['’ʼ])", "trois quarts de litre", text)
+    text = re.sub(r"(?<![\d,.])1(?:/|\u2044)2\s*kg\b(?!['’ʼ])", "un demi-kilogramme", text)
+    text = re.sub(r"(?<![\d,.])1(?:/|\u2044)2\s*km\b(?!['’ʼ])", "un demi-kilomètre", text)
     text = re.sub(r"(?<![\d,.])1(?:/|\u2044)2\b", "un demi", text)
     text = re.sub(r"(?<![\d,.])1(?:/|\u2044)3\b", "un tiers", text)
     text = re.sub(r"(?<![\d,.])2(?:/|\u2044)3\b", "deux tiers", text)
@@ -712,6 +742,13 @@ def normalize_french_for_g2p(text: str) -> str:
         head = _clock_head(hour)
         return head if (mins is None or mins == "00") else f"{head} {int_to_french(int(mins))}"
 
+    def _min_sec(m: re.Match[str]) -> str:
+        mins, secs = int(m[1]), int(m[2])
+        m_u = "minute" if mins < 2 else "minutes"
+        s_u = "seconde" if secs < 2 else "secondes"
+        return f"{_int_to_french_str(str(mins), feminine=True)} {m_u} {_int_to_french_str(str(secs), feminine=True)} {s_u}"
+
+    text = re.sub(r"\b(\d{1,3})\s*min\s*([0-5]?\d)\s*s\b(?!['’ʼ])", _min_sec, text)
     text = re.sub(r"\b(\d{1,3})\s*[hH]\s*([0-5]\d)\s*min\b", _clock_min, text)
     text = re.sub(r"\b(\d{1,3})\s*[hH](?:\s*([0-5]\d))?\b", _clock, text)
     text = re.sub(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", _clock, text)
@@ -733,6 +770,8 @@ def normalize_french_for_g2p(text: str) -> str:
         ("€", "million d'euros", "millions d'euros", "milliard d'euros", "milliards d'euros", "mille euros"),
         (r"EUR\b", "million d'euros", "millions d'euros", "milliard d'euros", "milliards d'euros", "mille euros"),
         (r"\$", "million de dollars", "millions de dollars", "milliard de dollars", "milliards de dollars", "mille dollars"),
+        (r"USD\b", "million de dollars", "millions de dollars", "milliard de dollars", "milliards de dollars", "mille dollars"),
+        (r"CHF\b", "million de francs suisses", "millions de francs suisses", "milliard de francs suisses", "milliards de francs suisses", "mille francs suisses"),
         ("£", "million de livres", "millions de livres", "milliard de livres", "milliards de livres", "mille livres"),
     ):
         text = re.sub(rf"({num}(?:[.,]\d+)?)\s*Md\s*{pat_sym}", lambda m, s=sing_md, p=plur_md: _format_unit(m[1], s, p), text)
@@ -745,9 +784,11 @@ def normalize_french_for_g2p(text: str) -> str:
     text = re.sub(rf"(?:€|EUR\b)\s*({num})[.,](\d{{2}})\b", _euro_cents, text)
     text = re.sub(rf"(?:€|EUR\b)\s*({num}(?:[.,]\d+)?)\b", lambda m: _format_unit(m[1], "euro", "euros"), text)
     text = text.replace("€", " euros ")
-    text = re.sub(rf"\$\s*({num}(?:[.,]\d+)?)\b", lambda m: _format_unit(m[1], "dollar", "dollars"), text)
-    text = re.sub(rf"({num}(?:[.,]\d+)?)\s*\$", lambda m: _format_unit(m[1], "dollar", "dollars"), text)
+    text = re.sub(rf"(?:\$|USD\b)\s*({num}(?:[.,]\d+)?)\b", lambda m: _format_unit(m[1], "dollar", "dollars"), text)
+    text = re.sub(rf"({num}(?:[.,]\d+)?)\s*(?:\$|USD\b)", lambda m: _format_unit(m[1], "dollar", "dollars"), text)
     text = text.replace("$", " dollars ")
+    text = re.sub(rf"CHF\b\s*({num}(?:[.,]\d+)?)\b", lambda m: _format_unit(m[1], "franc suisse", "francs suisses"), text)
+    text = re.sub(rf"({num}(?:[.,]\d+)?)\s*CHF\b", lambda m: _format_unit(m[1], "franc suisse", "francs suisses"), text)
     text = re.sub(rf"£\s*({num}(?:[.,]\d+)?)\b", lambda m: _format_unit(m[1], "livre", "livres", feminine=True), text)
     text = re.sub(rf"({num}(?:[.,]\d+)?)\s*£", lambda m: _format_unit(m[1], "livre", "livres", feminine=True), text)
     text = text.replace("£", " livres ")
@@ -761,6 +802,7 @@ def normalize_french_for_g2p(text: str) -> str:
     text = re.sub(r"(?<![A-Za-zÀ-ÖØ-öø-ÿŒœ_])m/s\b", " mètres par seconde", text)
     for pat, sing, plur, fem in _MEASUREMENT_UNITS:
         text = pat.sub(lambda m, s=sing, p=plur, f=fem: _format_unit(m[1], s, p, f), text)
+    text = re.sub(r"(?<![\w.,-])(\d{1,3}(?:[.,]\d+)?)s\b(?!['’ʼ])", lambda m: _format_unit(m[1], "seconde", "secondes", True), text)
     for pat, sing, plur, fem, is_amp in _SINGLE_LETTER_UNITS:
         def _sub_1l(m: re.Match[str], s=sing, p=plur, f=fem, amp=is_amp) -> str:
             prev = re.search(r"([A-Za-zÀ-ÖØ-öø-ÿŒœ]+)\.?\s*$", m.string[: m.start()])
@@ -948,14 +990,84 @@ class FrenchG2P(nn.Module):
         torch.onnx.export(wrapper, (dummy,), str(path), **export_kwargs)
 
 
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def g2p_model_id(model_or_path) -> str:
+    """Return a canonical, path-independent identifier for a neural FrenchG2P model."""
+    if model_or_path is None:
+        return DEFAULT_G2P_ID
+    if isinstance(model_or_path, (str, Path)):
+        p = Path(model_or_path)
+        if not p.exists():
+            return p.stem
+        digest = _file_sha256(p)
+        if digest == DEFAULT_G2P_SHA256:
+            return DEFAULT_G2P_ID
+        if p.suffix.lower() == ".pt":
+            try:
+                ckpt = torch.load(p, map_location="cpu", weights_only=True)
+                if isinstance(ckpt, dict) and ckpt.get("g2p_id"):
+                    return str(ckpt["g2p_id"])
+            except Exception:
+                pass
+        return f"sha256:{digest[:16]}"
+    explicit = getattr(model_or_path, "g2p_id", None)
+    if explicit:
+        return str(explicit)
+    src_path = getattr(model_or_path, "path", None)
+    if src_path:
+        return g2p_model_id(src_path)
+    return "in-memory"
+
+
+def default_g2p_path() -> Path:
+    """Resolve (and download/cache if needed) the pinned default neural FrenchG2P weights from HF."""
+    try:
+        from huggingface_hub import hf_hub_download
+    except ImportError as exc:
+        raise RuntimeError(
+            "Default neural FrenchG2P requires 'huggingface-hub' to download weights, or pass "
+            "--g2p <path> / TINY_VOCA_G2P=<path> (or --frontend espeak)."
+        ) from exc
+    try:
+        cached = Path(
+            hf_hub_download(
+                repo_id=DEFAULT_G2P_REPO,
+                filename=DEFAULT_G2P_FILENAME,
+                revision=DEFAULT_G2P_REVISION,
+            )
+        )
+    except Exception as exc:
+        raise RuntimeError(
+            f"Could not download or find cached default FrenchG2P ({DEFAULT_G2P_REPO}/{DEFAULT_G2P_FILENAME} "
+            f"@ {DEFAULT_G2P_REVISION[:8]}). Pass --g2p <path>, set TINY_VOCA_G2P=<path>, or use --frontend espeak."
+        ) from exc
+    got_sha = _file_sha256(cached)
+    if got_sha != DEFAULT_G2P_SHA256:
+        raise RuntimeError(
+            f"SHA-256 mismatch for cached FrenchG2P weights {cached}: "
+            f"expected {DEFAULT_G2P_SHA256}, got {got_sha}"
+        )
+    return cached
+
+
 def load_g2p_checkpoint(path: str | Path, device: str | torch.device = "cpu") -> FrenchG2P:
     """Load a ``FrenchG2P`` checkpoint saved by ``scripts/train_g2p_fr.py``."""
-    ckpt = torch.load(path, map_location="cpu", weights_only=True)
+    p = Path(path)
+    ckpt = torch.load(p, map_location="cpu", weights_only=True)
     state = ckpt.get("state_dict") or ckpt.get("model")
     if state is None:
-        raise ValueError(f"checkpoint {path} missing 'state_dict'")
+        raise ValueError(f"checkpoint {p} missing 'state_dict'")
     model = FrenchG2P(G2PConfig.from_dict(ckpt["config"]))
     model.load_state_dict(state, strict=True)
+    model.path = p
+    model.g2p_id = str(ckpt["g2p_id"]) if ckpt.get("g2p_id") else g2p_model_id(p)
     return model.to(device).eval()
 
 
@@ -968,6 +1080,7 @@ class OnnxFrenchG2P:
 
         self._np = np
         self.path = Path(path)
+        self.g2p_id = g2p_model_id(self.path)
         self.session = ort.InferenceSession(str(self.path), providers=providers or ["CPUExecutionProvider"])
 
     def predict(self, text: str, use_tn: bool = True) -> Phonemized:

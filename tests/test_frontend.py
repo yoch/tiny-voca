@@ -15,6 +15,13 @@ HAVE_ESPEAK = shutil.which("espeak-ng") is not None or os.path.exists("/usr/lib/
 
 
 class FrontEndTests(unittest.TestCase):
+    def setUp(self):
+        self._prev_frontend = text.frontend()
+        text.set_frontend("espeak")
+
+    def tearDown(self):
+        text.set_frontend(self._prev_frontend)
+
     def test_inventory_is_consistent_with_the_model_vocabulary(self):
         self.assertEqual(len(SYMBOLS), len(set(SYMBOLS)))
         self.assertEqual(Config().vocab_size, len(SYMBOLS))

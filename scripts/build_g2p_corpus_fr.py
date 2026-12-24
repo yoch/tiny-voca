@@ -20,7 +20,21 @@ import os
 from pathlib import Path
 import random
 import re
+import sys
 import urllib.request
+
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from g2p_fr_v4_data import (
+    EXTRA_H_ASPIRE_WORDS,
+    LATIN_AND_FOREIGN_LOCUTIONS,
+    LOANWORDS_CASED,
+    LOANWORDS_EXACT,
+    LOANWORDS_NOUN_VERB,
+    V4TeacherResources,
+)
 
 from tiny_voca.g2p_fr import normalize_french_for_g2p
 from tiny_voca.prosody_fr import _EMAIL_LOCAL_INITIALISMS, _FR_ACRONYM_OVERRIDES
@@ -53,6 +67,7 @@ NATIVE_ACRONYMS = (
     "UX", "VR", "AR", "CD", "CH", "CN", "FR", "JP", "KO", "PM", "QA", "QC",
     "SF", "SM", "SP", "ST", "TD", "TP", "VC", "VF", "VO", "VP", "VS", "WC",
     "XL", "XS", "BT", "CI", "BP", "CP", "DG", "DM", "FM", "HD", "HL", "KM",
+    "OK", "PIN", "DJ", "USB-C", "USB-A",
 )
 VOWEL_START_ACRONYMS = frozenset({
     "ONU", "OMS", "OTAN", "UNESCO", "URSSAF", "INSEE", "INRIA", "INSERM",
@@ -119,6 +134,17 @@ LOANWORDS_AND_TRICKY = (
     "champagne", "absence", "absolument", "obscur", "obscurité", "obtenir",
     "observer", "obstacle", "subtil", "souhaite", "souhaiter", "souhaitait",
     "souhaité", "panier", "manière", "dernier", "opinion",
+    # V3 audited dictionary traps, hard-gn stems, and modern tech/loanwords
+    "persil", "fournil", "tachycardie", "choléra", "cholestérol", "écholalie",
+    "bacille", "codicille", "quartz", "ubiquité", "calvitie", "satiété",
+    "cognitif", "cognitive", "cognition", "ignition", "ignifuge", "magnat",
+    "gneiss", "gnose", "inexpugnable", "prognathe", "dignité", "indignité",
+    "ignominie", "yes", "pizza", "pizzas", "fjord", "fjords", "hoodie",
+    "hoodies", "React", "Kubernetes", "dataset", "datasets", "pipeline",
+    "pipelines", "iPhone", "iPad", "MacBook", "YouTube", "TypeScript",
+    "framework", "frameworks", "workflow", "workflows", "brainstorming",
+    "tee-shirt", "t-shirt", "sweater", "pull-over", "pullover", "blazer",
+    "burger", "burgers", "leader", "leaders", "manager",
 )
 H_ASPIRE_WORDS = (
     ("le", "les", "haricot", "haricots"), ("le", "les", "héros", "héros"),
@@ -188,6 +214,8 @@ def _load_protected_guards() -> tuple[set[str], set[tuple[str, ...]]]:
         "tests/french_golden_cases.json",
         "tests/french_simple_cases.json",
         "tests/french_e02_prosody_sentences.json",
+        "tests/french_g2p_v3_probe.json",
+        "tests/french_g2p_v4_probe.json",
     ):
         path = ROOT / rel
         if not path.exists():
@@ -204,7 +232,9 @@ def _load_protected_guards() -> tuple[set[str], set[tuple[str, ...]]]:
                 ck = _canonical_key(variant)
                 if ck:
                     canon_set.add(ck)
-                ngram_set.update(_word_ngrams(variant, 4))
+            # Only collect 4-word n-grams from raw orthography (not Micro-TN expansions like
+            # "trois double vé point" or "mètres cubes par seconde", which otherwise block ALL URLs/m³/s!).
+            ngram_set.update(_word_ngrams(raw, 4))
     return canon_set, ngram_set
 
 
@@ -215,8 +245,6 @@ def _is_contaminated(text: str, protected_canon: set[str], protected_4grams: set
         return True
     norm = normalize_french_for_g2p(text)
     if _canonical_key(norm) in protected_canon:
-        return True
-    if _word_ngrams(norm, 4) & protected_4grams:
         return True
     return False
 
@@ -249,7 +277,7 @@ def _download(url: str, dest: Path) -> Path:
     return dest
 
 
-def _synthetic_sentences(rng: random.Random, count: int) -> list[str]:
+def _synthetic_sentences(rng: random.Random, count: int, v4_res: V4TeacherResources | None = None) -> list[str]:
     protected_canon, protected_4grams = _load_protected_guards()
     seen_canon: set[str] = set()
     out: list[str] = []
@@ -280,10 +308,90 @@ def _synthetic_sentences(rng: random.Random, count: int) -> list[str]:
         _try_add(f"L'équipe a vérifié {art}{acr} à {rng.choice(FR_CITIES_AND_NAMES)}.")
         _try_add(f"D'après {art}{acr}, la procédure reste identique.")
 
-    for w in sorted(set(LOANWORDS_AND_TRICKY) | set(_FRENCH_WORD_HINTS)):
+    loan_ctx_templates = (
+        lambda w: f"{rng.choice(FIRST_NAMES)} a évoqué {w} {rng.choice(_TIME_ADV)}.",
+        lambda w: f"À {rng.choice(FR_CITIES_AND_NAMES)}, nous avons discuté de {w} ensemble.",
+        lambda w: f"L'article présente {w} en détail {rng.choice(_TIME_ADV)}.",
+        lambda w: f"Ce guide explique comment utiliser {w} {rng.choice(_PLACES)}.",
+        lambda w: f"Demain, {rng.choice(FIRST_NAMES)} testera {w} avec son équipe.",
+        lambda w: f"Sur le forum, beaucoup parlent de {w} depuis peu.",
+        lambda w: f"Le rapport cite {w} comme exemple principal.",
+        lambda w: f"On retrouve souvent {w} dans les échanges professionnels.",
+        lambda w: f"À {rng.choice(FR_CITIES_AND_NAMES)}, {rng.choice(FIRST_NAMES)} a découvert {w}.",
+        lambda w: f"Tout le monde connaît {w} dans ce secteur.",
+        lambda w: f"Cet exposé compare {w} aux solutions classiques.",
+        lambda w: f"Ils ont choisi {w} pour ce chantier {rng.choice(_TIME_ADV)}.",
+    )
+    for w in sorted(set(LOANWORDS_AND_TRICKY) | set(_FRENCH_WORD_HINTS) | set(LOANWORDS_EXACT) | set(LOANWORDS_CASED)):
         _try_add(w)
-        _try_add(f"{rng.choice(FIRST_NAMES)} a évoqué {w} {rng.choice(_TIME_ADV)}.")
-        _try_add(f"À {rng.choice(FR_CITIES_AND_NAMES)}, nous avons discuté de {w} ensemble.")
+        for tmpl in loan_ctx_templates:
+            _try_add(tmpl(w))
+
+    # V4 curated Latin & foreign multiword locutions (standalone + 12 natural French contexts each)
+    loc_ctx_templates = (
+        lambda x: f"{rng.choice(FIRST_NAMES)} a employé {x} {rng.choice(_TIME_ADV)}.",
+        lambda x: f"À {rng.choice(FR_CITIES_AND_NAMES)}, le dossier a été conclu {x}.",
+        lambda x: f"En pratique, {x} résume bien cette situation.",
+        lambda x: f"Le juriste a cité {x} dans sa plaidoirie.",
+        lambda x: f"Ce résultat s'applique {x} selon le règlement.",
+        lambda x: f"Le journaliste commente {x} dans son éditorial.",
+        lambda x: f"Nous avons retenu {x} lors de la réunion {rng.choice(_TIME_ADV)}.",
+        lambda x: f"Dans ce contexte, {x} prend tout son sens.",
+        lambda x: f"L'historien rappelle {x} devant le public de {rng.choice(FR_CITIES_AND_NAMES)}.",
+        lambda x: f"Le débat s'achève {x} sans surprise.",
+        lambda x: f"On entend souvent {x} dans les discussions techniques.",
+        lambda x: f"Son discours mentionne {x} dès le début.",
+    )
+    for loc_txt, _ in LATIN_AND_FOREIGN_LOCUTIONS:
+        _try_add(loc_txt)
+        for tmpl in loc_ctx_templates:
+            _try_add(tmpl(loc_txt))
+
+    # V4 contrastive loanword pairs (Docker vs docker port worker, -er noun vs verb + object clitics)
+    for _ in range(30):
+        _try_add(f"L'image Docker tourne sur le serveur de {rng.choice(FR_CITIES_AND_NAMES)} {rng.choice(_TIME_ADV)}.")
+        _try_add(f"Ce conteneur Docker démarre vite chez {rng.choice(FIRST_NAMES)}.")
+        _try_add(f"Le docker charge les caisses sur le quai à {rng.choice(FR_CITIES_AND_NAMES)}.")
+        _try_add(f"Les dockers du port travaillent tôt {rng.choice(_TIME_ADV)}.")
+        _try_add(f"L'application React affiche les résultats à {rng.choice(FR_CITIES_AND_NAMES)}.")
+    for w_nv in sorted(LOANWORDS_NOUN_VERB):
+        for det in ("un", "le", "ce", "son", "un bon", "un nouveau", "un vrai", "notre", "votre", "quel"):
+            _try_add(f"{rng.choice(FIRST_NAMES)} a préparé {det} {w_nv} {rng.choice(_TIME_ADV)}.")
+            _try_add(f"À {rng.choice(FR_CITIES_AND_NAMES)}, on examine {det} {w_nv} ce soir.")
+        for vaux in ("va", "peut", "veut", "doit", "pour", "sans", "ne pas", "va le", "peut la", "pour les"):
+            _try_add(f"Cette équipe {vaux} {w_nv} le dossier à {rng.choice(FR_CITIES_AND_NAMES)}.")
+            _try_add(f"{rng.choice(FIRST_NAMES)} {vaux} {w_nv} avant demain.")
+
+    # V4 Wiktionary-audited h-aspiré words (188+ nouns/adjectives + modern h-aspiré loanwords)
+    if v4_res is not None:
+        for hw, cg, genre, nombre in v4_res.h_aspire_words:
+            _try_add(hw)
+            if cg == "NOM":
+                if nombre == "p":
+                    for det in ("Les", "Des", "Ces", "Nos"):
+                        _try_add(f"{det} {hw} restent visibles {rng.choice(_PLACES)}.")
+                elif genre == "f":
+                    _try_add(f"La {hw} et une {hw} se trouvent {rng.choice(_PLACES)}.")
+                    _try_add(f"Cette {hw} attire le regard {rng.choice(_TIME_ADV)}.")
+                else:
+                    _try_add(f"Le {hw} et un {hw} reposent {rng.choice(_PLACES)}.")
+                    _try_add(f"Ce {hw} reste intact à {rng.choice(FR_CITIES_AND_NAMES)}.")
+            elif cg == "ADJ":
+                _try_add(f"Un geste très {hw} surprend tout le monde {rng.choice(_TIME_ADV)}.")
+                _try_add(f"Des choix trop {hw} inquiètent {rng.choice(FIRST_NAMES)}.")
+    for hw in EXTRA_H_ASPIRE_WORDS:
+        if hw.endswith("s") or hw.endswith("x"):
+            for det in ("Les", "Des", "Ces", "Nos"):
+                _try_add(f"{det} {hw} apparaissent {rng.choice(_TIME_ADV)} à {rng.choice(FR_CITIES_AND_NAMES)}.")
+        else:
+            for det in ("Un", "Le", "Ce"):
+                _try_add(f"{det} {hw} attire l'attention à {rng.choice(FR_CITIES_AND_NAMES)} {rng.choice(_TIME_ADV)}.")
+    # Explicit h-muet guards + timbre contrasts (hiéroglyphes & héroïnes keep /z/ liaison!)
+    for _ in range(25):
+        _try_add(f"Les hiéroglyphes et des hiéroglyphes anciens ornent le musée de {rng.choice(FR_CITIES_AND_NAMES)}.")
+        _try_add(f"Les héroïnes et des héroïnes célèbres marquent cette histoire {rng.choice(_TIME_ADV)}.")
+        _try_add(f"Notre {rng.choice(('train', 'équipe', 'maison', 'projet'))} arrive, et cette clé est la nôtre ; votre {rng.choice(('valise', 'place', 'dossier'))} ressemble au vôtre.")
+        _try_add(f"Les dix-huitièmes journées de {rng.choice(FR_CITIES_AND_NAMES)} et le vingt-huitième chapitre suivent les huitièmes de finale.")
 
     for city in FR_CITIES_AND_NAMES:
         _try_add(city)
@@ -298,8 +406,11 @@ def _synthetic_sentences(rng: random.Random, count: int) -> list[str]:
         lambda: f"{rng.choice(('Ils', 'Elles'))} couvent leurs œufs {rng.choice(_PLACES)} près d'un vieux couvent.",
         lambda: f"Près de {rng.choice(FR_CITIES_AND_NAMES)}, le vent d'est souffle à l'est du quartier, et la terrasse est {rng.choice(('calme', 'ensoleillée', 'abritée', 'ouverte'))}.",
         lambda: f"{rng.choice(FIRST_NAMES)} {rng.choice(LAST_NAMES)} habite à l'Est, et son bureau est situé {rng.choice(_PLACES)}.",
+        lambda: f"Ce {rng.choice(('projet', 'délai', 'contrat', 'bilan', 'service', 'dossier', 'tarif'))} l'est {rng.choice(('aussi', 'également', 'encore', 'toujours', 'déjà', 'bien'))}, alors que le quartier à l'est reste calme.",
+        lambda: f"{rng.choice(('Oui', 'Certes', 'Vraiment'))}, ce {rng.choice(('dossier', 'tarif', 'contrat', 'projet'))} l'est {rng.choice(('depuis lundi', 'sans hésitation', 'à nouveau', 'désormais'))}, et le vôtre l'est aussi.",
         lambda: f"{rng.choice(('Mes', 'Tes', 'Ses', 'Nos', 'Vos', 'Leurs'))} fils {rng.choice(('habitent', 'travaillent', 'étudient', 'voyagent'))} à {rng.choice(FR_CITIES_AND_NAMES)} {rng.choice(_TIME_ADV)}.",
-        lambda: f"{rng.choice(('mes', 'tes', 'ses', 'nos', 'vos', 'leurs'))} fils {rng.choice(('arrivent', 'reviennent', 'partent', 'chantent'))}",
+        lambda: f"{rng.choice(('mes', 'tes', 'ses', 'nos', 'vos', 'leurs'))} fils {rng.choice(('arrivent', 'reviennent', 'partent', 'chantent', 'jouent', 'dorment', 'lisent', 'rient', 'viennent'))}",
+        lambda: f"Voici {rng.choice(('tes', 'ses', 'nos', 'vos', 'leurs'))} fils {rng.choice(('aînés', 'cadets', 'chéris', 'courageux', 'attentifs'))} !",
         lambda: f"Mon fils {rng.choice(('cadet', 'aîné', 'benjamin'))} et {rng.choice(('mes', 'ses', 'nos'))} fils {rng.choice(('trient', 'réparent', 'vérifient', 'rangent'))} des fils de {rng.choice(('laine', 'soie', 'coton', 'cuivre', 'fer'))} {rng.choice(_TIME_ADV)}.",
         lambda: f"Ce {rng.choice(('chien', 'renard', 'loup'))} découvre un os {rng.choice(('ancien', 'blanchi', 'lourd', 'fragile'))} après avoir déterré {rng.choice(('deux', 'trois', 'quatre', 'plusieurs'))} os {rng.choice(_PLACES)}.",
         lambda: f"Les os conservés au musée de {rng.choice(FR_CITIES_AND_NAMES)} complètent cet os {rng.choice(('rare', 'fossilisé', 'intact'))}.",
@@ -323,14 +434,20 @@ def _synthetic_sentences(rng: random.Random, count: int) -> list[str]:
         lambda: f"Ces {rng.choice(('deux', 'trois', 'quatre'))} {rng.choice(('sommes', 'mesures', 'doses', 'billets'))} équivalent à un tarif équivalent au {rng.choice(('guichet', 'marché', 'comptoir'))}.",
         lambda: f"Les {rng.choice(('droites', 'routes', 'pistes', 'lignes'))} convergent vers un point convergent, puis d'autres {rng.choice(('avis', 'chemins', 'projets'))} divergent sur un tracé divergent.",
         lambda: f"Les {rng.choice(('clients', 'juges', 'inspecteurs', 'parents'))} exigent un contrôle exigeant {rng.choice(_TIME_ADV)} à {rng.choice(FR_CITIES_AND_NAMES)}.",
-        lambda: f"{rng.choice(FIRST_NAMES)} et moi notions chaque {rng.choice(('détail', 'indice', 'chiffre', 'remarque'))} de ces notions {rng.choice(('complexes', 'utiles', 'nouvelles'))}.",
+        lambda: f"Nous notions {rng.choice(('chaque détail', 'ces règles', 'leurs remarques', 'tous ces points', 'ces dates', 'chaque chiffre'))} pendant l'exposé sur les notions de {rng.choice(('physique', 'droit', 'musique', 'histoire', 'chimie', 'calcul'))}.",
+        lambda: f"Hier, nous notions {rng.choice(('attentivement', 'vite', 'ensemble', 'déjà'))} les {rng.choice(('nouvelles', 'premières', 'bonnes', 'grandes'))} notions du cours.",
+        lambda: f"{rng.choice(('Je vous sens', 'Je te sens', 'Je me sens', 'Tu te sens', 'Je le sens', 'Tu me sens'))} {rng.choice(('calme', 'tendu', 'prêt', 'fatigué', 'serein', 'heureux'))}, dans le bon sens du terme, pas en sens inverse.",
+        lambda: f"Eh ben {rng.choice(('oui', 'non', 'alors', 'voyons', 'dis donc', 'voilà'))}, {rng.choice(('ben oui', 'ben non', 'ben tiens', 'ben alors'))}, {rng.choice(FIRST_NAMES)} arrive {rng.choice(_TIME_ADV)} !",
+        lambda: f"Le {rng.choice(('manager', 'bon manager', 'nouveau manager'))} sait manager une équipe de {rng.choice(('dix', 'douze', 'vingt'))} personnes à {rng.choice(FR_CITIES_AND_NAMES)}.",
         lambda: f"Nous portions les {rng.choice(('grandes', 'petites', 'dernières', 'doubles'))} portions de {rng.choice(('tarte', 'soupe', 'salade', 'gratin'))} vers la {rng.choice(('cuisine', 'table', 'terrasse'))}.",
-        # Bare unpunctuated & punctuated positive vs negative "plus"
+        # Bare unpunctuated & punctuated positive vs negative "plus" (including oral negative without "ne")
         lambda: f"{rng.choice(('tu en veux', 'elle en veut', 'on en veut', 'il en demande', 'nous en voulons', 'vous en prenez', 'ils en offrent'))} plus",
         lambda: f"{rng.choice(('tu n\'en veux', 'elle n\'en veut', 'on n\'en veut', 'il n\'en demande', 'nous n\'en voulons', 'moi non'))} plus",
+        lambda: f"{rng.choice(('On la trouve', 'Je comprends', 'Ça marche', 'Il dort', 'Elle bouge', 'On y arrive', 'Tu écoutes'))} plus {rng.choice(('.', '!', ','))} {rng.choice(('Il faut travailler plus.', 'Un peu plus !', 'Encore plus ?'))}",
+        lambda: f"Rien ne paraît plus \"{rng.choice(('beau', 'clair', 'simple', 'vrai', 'fort', 'doux'))}\" que {rng.choice(('ce matin', 'ce jardin', 'cette vue', 'ce moment'))}.",
         lambda: f"{rng.choice(FIRST_NAMES)} en voudrait plus ! En plus, nous disposons de {rng.choice(('dix', 'quinze', 'vingt'))} minutes de plus {rng.choice(_TIME_ADV)}.",
-        lambda: f"À {rng.choice(FR_CITIES_AND_NAMES)}, {rng.choice(FIRST_NAMES)} n'en veut plus, il n'y en a plus, et moi non plus je ne veux plus {rng.choice(('patienter', 'hésiter', 'insister'))}.",
-        lambda: f"Tous les {rng.choice(('lundis', 'matins', 'soirs', 'étés'))}, tous mes {rng.choice(('collègues', 'cousins', 'voisins'))} viennent ; ils sont tous {rng.choice(('prêts', 'ravis', 'là', 'présents'))}, merci à tous !",
+        lambda: f"À {rng.choice(FR_CITIES_AND_NAMES)}, {rng.choice(FIRST_NAMES)} ne réclame plus rien, son voisin non plus, et personne ne souhaite plus {rng.choice(('patienter', 'hésiter', 'insister'))}.",
+        lambda: f"Chaque semaine, tous mes {rng.choice(('collègues', 'cousins', 'voisins'))} viennent ; presque tous restent {rng.choice(('prêts', 'ravis', 'présents', 'satisfaits'))}, bonjour à tous !",
         lambda: f"Les {rng.choice(('graines', 'idées', 'pousses'))} germent vite, les {rng.choice(('boutiques', 'musées', 'guichets'))} ferment tôt, et le ferment agit {rng.choice(('lentement', 'doucement', 'vite'))}.",
         lambda: f"Un jeune {rng.choice(('peintre', 'boulanger', 'chanteur', 'étudiant'))} observe le jeûne ; ces jeunes {rng.choice(('artistes', 'athlètes', 'architectes', 'ingénieurs'))} cueillent une rose {rng.choice(('pâle', 'rouge', 'blanche'))} et des roses {rng.choice(('jaunes', 'odorantes', 'fraîches'))}, loin d'une rosse.",
         lambda: f"Monseigneur {rng.choice(LAST_NAMES)} et Mgr {rng.choice(LAST_NAMES)} visitent {rng.choice(FR_CITIES_AND_NAMES)} {rng.choice(_TIME_ADV)}.",
@@ -343,12 +460,16 @@ def _synthetic_sentences(rng: random.Random, count: int) -> list[str]:
         ),
         lambda: f"Là-haut, les huit {rng.choice(('randonneurs', 'cyclistes', 'musiciens', 'jardiniers'))} et les onze {rng.choice(('élèves', 'marins', 'peintres'))} partagent un yaourt et des haricots {rng.choice(('frais', 'blancs', 'verts'))}.",
         lambda: f"Le {rng.choice(('6', '10', '20', '26', 'six', 'dix', 'vingt'))} {rng.choice(('avril', 'août', 'octobre', 'novembre'))}, les {rng.choice(('deux', 'six', 'dix'))} ont {rng.choice(('signé', 'accepté', 'répondu', 'applaudi'))}, et {rng.choice(('deux amis', 'six euros', 'dix ans', 'neuf heures', 'neuf ans', 'vingt ans'))} comptent.",
-        lambda: f"Lequel des {rng.choice(('deux', 'trois', 'quatre'))} choisit {rng.choice(FIRST_NAMES)} ? Les deux à la fois {rng.choice(('avancent', 'répondent', 'arrivent', 'repartent'))} {rng.choice(_TIME_ADV)}.",
+        lambda: f"Entre ces {rng.choice(('deux', 'trois', 'quatre'))} candidats, lequel a {rng.choice(('gagné', 'répondu', 'choisi', 'compris'))} ? Deux ou trois en plus, tous les deux {rng.choice(('avancent', 'arrivent', 'repartent'))} {rng.choice(_TIME_ADV)}.",
+        lambda: f"Commandez vingt {rng.choice(('croissants', 'livres', 'cahiers', 'bouteilles', 'chaises', 'repas', 'billets', 'jours', 'personnes', 'places'))} et vraiment {rng.choice(('utile', 'important', 'incroyable', 'intéressant', 'un bon choix', 'une belle idée'))} pour ce projet hors œuvre.",
+        lambda: f"Bâtiment {rng.randint(1, 9)} {rng.choice(('A', 'B', 'C'))}, escalier {rng.randint(1, 5)} {rng.choice(('A', 'B'))}, porte {rng.randint(1, 20)} A : accès hors œuvre réservé.",
+        lambda: f"({rng.choice(('Note', 'Remarque', 'Détail', 'Exemple', 'Suite', 'Rappel', 'Extrait', 'Avertissement'))} {rng.choice(('rapide', 'utile', 'importante', 'technique', 'finale', 'numéro ' + str(rng.randint(1, 40))))} à {rng.choice(FR_CITIES_AND_NAMES)}.)",
+        lambda: f"({rng.choice(FIRST_NAMES)} {rng.choice(('précise', 'ajoute', 'confirme', 'indique', 'note'))} {rng.choice(('ce point', 'la date', 'le tarif', 'le résultat', 'la règle'))} {rng.choice(_TIME_ADV)})",
         lambda: f"Ce {rng.choice(('repas', 'buffet', 'colis'))} attend dans un pays {rng.choice(('immense', 'accueillant', 'voisin'))}, un cas {rng.choice(('urgent', 'isolé', 'étrange'))} pendant un mois {rng.choice(('entier', 'calme', 'chargé'))}, près d'un gros arbre et d'un vieux ami.",
         lambda: f"{rng.choice(FIRST_NAMES)} {rng.choice(('Roux', 'Dubois', 'Lacroix', 'Dupuis', 'Deschamps'))} écrit à {rng.choice(('Lucas', 'Thomas', 'Nicolas', 'Louis', 'Charles'))} à {rng.choice(('Angers', 'Auxerre', 'Annecy', 'Arras', 'Avoriaz'))} {rng.choice(_TIME_ADV)}.",
-        lambda: f"Nos {rng.choice(('cousins', 'voisins', 'oncles', 'collègues'))} habitent {rng.choice(_PLACES)}, les {rng.choice(('invités', 'élèves', 'voyageurs'))} arrivent tôt, mais ils habitent loin et elles aiment {rng.choice(('voyager', 'marcher', 'lire', 'cuisiner'))}.",
-        lambda: f"Ils ont rangé leurs {rng.choice(('outils', 'cahiers', 'valises', 'pinceaux'))} avant de partir, sans jamais oublier ce {rng.choice(('colis', 'carnet', 'panier'))} ni à {rng.choice(FR_CITIES_AND_NAMES)} ni ailleurs.",
-        lambda: f"La {rng.choice(('librairie', 'pharmacie', 'boulangerie', 'galerie'))} fermait à {rng.randint(7, 21)}h{rng.choice(('00', '15', '30', '45'))} ; j'aurais eu le temps mais j'avais un {rng.choice(('doute', 'appel', 'rendez-vous'))}.",
+        lambda: f"Nos {rng.choice(('cousins', 'voisins', 'oncles', 'collègues'))} arrivent tôt {rng.choice(_PLACES)}, puis leurs {rng.choice(('invités', 'élèves', 'voyageurs'))} habitent ailleurs et elles adorent {rng.choice(('voyager', 'marcher', 'lire', 'cuisiner'))}.",
+        lambda: f"Ils ont préparé leurs {rng.choice(('outils', 'cahiers', 'valises', 'pinceaux'))} dès l'aube, sans oublier ce {rng.choice(('colis', 'carnet', 'panier'))} ni à {rng.choice(FR_CITIES_AND_NAMES)} ni ailleurs.",
+        lambda: f"La {rng.choice(('librairie', 'pharmacie', 'boulangerie', 'galerie'))} fermait à {rng.randint(7, 21)}h{rng.choice(('00', '15', '30', '45'))} ; j'aurais eu besoin d'aide mais un {rng.choice(('doute', 'appel', 'rendez-vous'))} m'a retenu.",
         lambda: f"C'était presque une {rng.choice(('surprise', 'aventure', 'énigme', 'victoire'))}, presque {rng.choice(('achevé', 'oublié', 'prêt'))}, avec quelques amis {rng.choice(('fidèles', 'anciens', 'attentifs'))} à {rng.choice(FR_CITIES_AND_NAMES)}.",
         lambda: f"Tu {rng.choice(('joues', 'marches', 'chantes'))} {rng.choice(_PLACES)}, ils louent un {rng.choice(('bateau', 'chalet', 'studio', 'garage'))}, les roues tournent et ils avouent tout {rng.choice(_TIME_ADV)}.",
         lambda: f"Les {rng.choice(('équipes', 'artisans', 'clients'))} gagnent du temps, les {rng.choice(('infirmiers', 'médecins', 'soignants'))} soignent bien et nos {rng.choice(('chiens', 'chats', 'chevreaux'))} craignent l'orage.",
@@ -368,22 +489,33 @@ def _synthetic_sentences(rng: random.Random, count: int) -> list[str]:
         lambda: f"Mesures à {rng.choice(FR_CITIES_AND_NAMES)} : {rng.randint(1, 500)} {rng.choice(units_pool)}, {rng.randint(1, 9)},{rng.randint(1, 9)} {rng.choice(units_pool)} et {rng.randint(-15, 40)} °C à {rng.randint(10, 130)}km/h.",
         lambda: f"Au {rng.choice(('Ier', 'Ve', 'XIVe', 'XIXe', 'XXe', 'XXIe'))} siècle, {rng.choice(('Louis XIV', 'Henri IV', 'François Ier', 'Charles V', 'Édouard VII'))} figure au chapitre {rng.choice(('II', 'III', 'IV', 'VI', 'IX'))}, {rng.randint(1, 100)}e page.",
         lambda: f"Joignez {rng.choice(FIRST_NAMES)} au 0{rng.randint(1, 7)} {rng.randint(0, 99):02d} {rng.randint(0, 99):02d} {rng.randint(0, 99):02d} {rng.randint(0, 99):02d} ou au +33 {rng.randint(1, 7)} {rng.randint(10, 99)} {rng.randint(10, 99)} {rng.randint(10, 99)} {rng.randint(10, 99)}.",
-        lambda: f"Écrivez à {rng.choice(('bonjour', 'contact', 'dpo', 'rh', 'sav', 'pdg'))}@{rng.choice(('exemple.fr', 'entreprise.com', 'service-public.fr'))} ou visitez https://www.{rng.choice(('example.org', 'mon-site.fr'))}/guide.",
-        lambda: f"Le {rng.choice(('Pr', 'Me', 'Dr', 'M.', 'Mme', 'Mlle'))} {rng.choice(LAST_NAMES)} travaille av. {rng.choice(('Victor-Hugo', 'de la République', 'des Champs-Élysées'))}, bât. {rng.choice(('A', 'B', 'C'))}, esc. {rng.randint(1, 5)}, n° {rng.randint(1, 99)}.",
+        lambda: f"Écrivez à {rng.choice(('bonjour', 'contact', 'dpo', 'rh', 'sav', 'pdg'))}@{rng.choice(('exemple.fr', 'entreprise.com', 'service-public.fr', 'bureau.be', 'equipe.ch', 'studio.de', 'agence.ca', 'projet.io', 'portail.eu', 'client.uk', 'atelier.es', 'maison.nl'))} ou visitez https://www.{rng.choice(('example.org', 'mon-site.fr', 'docs.io', 'guide.eu'))}/guide.",
+        lambda: f"Le {rng.choice(('Pr', 'Me', 'Dr', 'M.', 'Mme', 'Mlle'))} {rng.choice(LAST_NAMES)} travaille {rng.choice(('av.', 'Bd.', 'bd.'))} {rng.choice(('Victor-Hugo', 'Haussmann', 'de la République', 'des Champs-Élysées'))}, St. {rng.choice(('Louis', 'Michel', 'Denis'))}, cf. chap. {rng.choice(('II', 'III', 'IV'))}, fig. {rng.randint(1, 9)}.",
+        lambda: f"Flux de {rng.randint(2, 300)} m³/s, transfert {rng.randint(5, 90)} m3/h, chrono {rng.randint(1, 9)}min{rng.randint(10, 55)}s ou {rng.randint(2, 59)}s, montant {rng.randint(10, 500)} USD, tarif {rng.randint(10, 400)} CHF, dose {rng.choice(('1/2 L', '1/4 L', '3/4 L', '1/2 kg', '1/2 km', '1/2 h'))}.",
         lambda: f"Séance {rng.choice(('lun.', 'mar.', 'mer.', 'jeu.', 'ven.', 'sam.', 'dim.'))} {rng.randint(1, 28)} {rng.choice(('janv.', 'févr.', 'avr.', 'juil.', 'sept.', 'oct.', 'nov.', 'déc.'))} : {rng.choice(('1/2 litre', '1/2 heure', '3/4', '1/3', '2/3', '½ litre', '¼ d\'heure'))}, {rng.randint(2, 5)}x plus vite, score {rng.randint(10, 20)}/20.",
         lambda: f"Ce lot {rng.choice(('MP3', '5G', '4x4', 'CO2', 'H2O'))} coûte {rng.randint(1, 20)}€{rng.choice(('20', '50', '90'))} pour {rng.randint(1, 2)}m{rng.choice(('60', '75', '80', '90'))}, avec {rng.randint(1, 50)}% de remise et {rng.randint(2, 8)} micros en salle.",
     ]
 
     all_generators = (
-        [(homograph_templates, 0.42), (liaison_templates, 0.26), (rich_templates, 0.32)]
+        [("homograph", homograph_templates, 0.42), ("liaison", liaison_templates, 0.26), ("rich", rich_templates, 0.32)]
     )
+    # Fail-fast template health audit: verify no combinatorial template has >95% anti-leakage rejection!
+    dead_templates: list[str] = []
+    for gname, gens, _ in all_generators:
+        for idx, fn in enumerate(gens):
+            ok_probe = sum(1 for _ in range(40) if not _is_contaminated(fn(), protected_canon, protected_4grams))
+            if ok_probe < 2:
+                dead_templates.append(f"{gname}[{idx}] ({ok_probe}/40)")
+    if dead_templates:
+        raise RuntimeError(f"Synthetic templates blocked >95% by anti-leakage guard: {dead_templates}")
+
     max_attempts = max(count * 8, 5000)
     attempts = 0
     while len(out) < count and attempts < max_attempts:
         attempts += 1
         r = rng.random()
         acc = 0.0
-        for gens, weight in all_generators:
+        for _, gens, weight in all_generators:
             acc += weight
             if r <= acc:
                 _try_add(rng.choice(gens)())
@@ -516,7 +648,8 @@ def main() -> None:
     else:
         natural_train = sc_lines + w1_lines + w2_lines
 
-    syn_lines = _synthetic_sentences(rng, args.synthetic_count) if args.synthetic_count > 0 else []
+    v4_res = V4TeacherResources.load(cache_dir=args.cache_dir, download=True)
+    syn_lines = _synthetic_sentences(rng, args.synthetic_count, v4_res=v4_res) if args.synthetic_count > 0 else []
     combined = natural_train + lex_lines + syn_lines
     rng.shuffle(combined)
 

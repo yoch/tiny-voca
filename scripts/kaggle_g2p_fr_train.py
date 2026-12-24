@@ -6,8 +6,8 @@ Designed to run inside a Kaggle GPU T4 x2 kernel with:
     ymelka/tiny-voca-french GGUF Q8_0 for single-file merging).
 
 Trains two candidate architectures in parallel on the 2 T4 GPUs (FP16 + GradScaler):
-  - GPU 0 (cuda:0): 4-block FrenchG2P (903k params, 1.33 MB Q8_0, ~7.43 MB merged)
-  - GPU 1 (cuda:1): 6-block FrenchG2P (~1.30M params, ~1.76 MB Q8_0, ~7.86 MB merged)
+  - GPU 0 (cuda:0): 4-block FrenchG2P (903k params, 1.00 MB Q8_0)
+  - GPU 1 (cuda:1): 4-block wide FrenchG2P (1.25M params, 1.37 MB Q8_0)
 """
 
 from __future__ import annotations
@@ -129,9 +129,20 @@ def _verify_onnx_parity(ckpt_path: Path, fp32_path: Path, int8_path: Path, bench
 def main() -> None:
     t_start = time.time()
     WORK_DIR.mkdir(parents=True, exist_ok=True)
+
+    # Fail fast BEFORE installing deps if Kaggle mounted an outdated dataset version!
+    code_src = _locate_code_root()
+    train_src = (code_src / "scripts/train_g2p_fr.py").read_text(encoding="utf-8")
+    if (
+        "--v4-cache-dir" not in train_src
+        or "hérauts|hype" not in train_src
+        or not (code_src / "scripts/g2p_fr_v4_data.py").exists()
+        or not (code_src / "tests/french_g2p_v4_probe.json").exists()
+    ):
+        raise RuntimeError(f"Mounted Kaggle dataset at {code_src} is stale (missing V4 code/fixes)")
+
     _install_deps()
 
-    code_src = _locate_code_root()
     repo = TMP_DIR / "repo"
     if repo.exists():
         shutil.rmtree(repo)
@@ -141,16 +152,19 @@ def main() -> None:
     env = dict(os.environ)
     env["PYTHONPATH"] = f"{repo / 'src'}:{env.get('PYTHONPATH', '')}"
     env["PYTHONUNBUFFERED"] = "1"
+    env["TINY_VOCA_FRONTEND"] = "espeak"
     sys.path.insert(0, str(repo / "src"))
 
-    # 1. Measure offline teacher ceiling on E01 before distillation.
-    print("\n=== STEP 1: Teacher ceiling check ===", flush=True)
+    # 1. Measure offline teacher ceiling on E01 before distillation (MUST be 272/272 on eSpeak!).
+    print("\n=== STEP 1: Teacher ceiling check (eSpeak NG + V4 resources) ===", flush=True)
+    raw_cache_dir = TMP_DIR / "raw_cache"
     teacher_json = WORK_DIR / "teacher_ceiling.json"
     _run(
         [
             sys.executable, "scripts/train_g2p_fr.py", "check-teacher",
             "--use-spacy-pos",
             "--spacy-model", "fr_core_news_lg",
+            "--v4-cache-dir", str(raw_cache_dir),
             "--json-out", str(teacher_json),
         ],
         cwd=repo,
@@ -158,8 +172,80 @@ def main() -> None:
     )
     teacher_report = json.loads(teacher_json.read_text(encoding="utf-8"))
     print(f"Teacher E01 ceiling: {teacher_report['exact']}/{teacher_report['total']} ({teacher_report['acc']}%) PER={teacher_report['per']}%", flush=True)
-    if teacher_report["acc"] < 97.0:
-        raise RuntimeError(f"Teacher ceiling too low ({teacher_report['acc']}% < 97.0%) — aborting distillation!")
+    if teacher_report["exact"] != teacher_report["total"]:
+        raise RuntimeError(f"Teacher E01 ceiling must be 100% ({teacher_report['exact']}/{teacher_report['total']}), failures={teacher_report['failures'][:5]}")
+
+    # 1B. Audit V3 (99) + V4 (94) teacher targets BEFORE spending GPU time!
+    print("\n=== STEP 1B: V3 + V4 Teacher probe audit ===", flush=True)
+    v3_probe_path = repo / "tests/french_g2p_v3_probe.json"
+    v4_probe_path = repo / "tests/french_g2p_v4_probe.json"
+    probe_teacher_json = WORK_DIR / "teacher_v3_v4_probe.json"
+    _run(
+        [
+            sys.executable, "-c",
+            """
+import json, sys
+from pathlib import Path
+from tiny_voca.text import set_frontend, frontend
+from tiny_voca.g2p_fr import normalize_french_for_g2p
+import scripts.train_g2p_fr as tg
+
+set_frontend("espeak")
+assert frontend() == "espeak"
+tg._init_v4_teacher(cache_dir=Path(sys.argv[3]), download=False)
+nlp = tg._load_spacy("fr_core_news_lg")
+summary = {}
+total_fails = 0
+for label, ppath in (("v3", Path(sys.argv[1])), ("v4", Path(sys.argv[2]))):
+    probe = json.loads(ppath.read_text(encoding="utf-8"))
+    passed = 0
+    fails = []
+    results = []
+    for item in probe:
+        norm = normalize_french_for_g2p(item["text"])
+        tin = tg._prepare_teacher_pre_spacy(norm)
+        tin = tg.apply_spacy_disambiguation(nlp(tin))
+        syms, _, _ = tg._teacher_phonemize_norm(norm, tin)
+        joined = " ".join(syms[1:-1])
+        ok = all(sub in joined for sub in item.get("expect", [])) and all(bad not in joined for bad in item.get("forbid", []))
+        passed += int(ok)
+        rec = {"id": item["id"], "text": item["text"], "norm": norm, "teacher_in": tin, "ipa": joined, "ok": ok}
+        results.append(rec)
+        if not ok:
+            fails.append(rec)
+    summary[label] = {"passed": passed, "total": len(probe), "fails": fails, "results": results}
+    total_fails += len(fails)
+    print(f"Teacher {label.upper()} probe: {passed}/{len(probe)} passed")
+    for f in fails:
+        print(f"  FAIL[{label}]:", f["id"], repr(f["text"]), "->", repr(f["teacher_in"]), "=>", f["ipa"])
+
+# Stress regression guard: clitics before h-aspiré words must NEVER receive primary stress!
+stress_fails = []
+for s_txt in ("Le héros arrive.", "Un haricot vert.", "En haut de la colline.", "Les hackers attaquent.", "Les hiérarchies évoluent."):
+    norm = normalize_french_for_g2p(s_txt)
+    tin = tg.apply_spacy_disambiguation(nlp(tg._prepare_teacher_pre_spacy(norm)))
+    syms, _, st = tg._teacher_phonemize_norm(norm, tin)
+    # First word span (before first <sp>) is a proclitic ("le/un/en/les") -> max stress must be 0
+    first_sp = syms.index("<sp>") if "<sp>" in syms else len(syms)
+    if any(x > 0 for x in st[1:first_sp]):
+        stress_fails.append({"text": s_txt, "first_word": list(zip(syms[1:first_sp], st[1:first_sp]))})
+summary["stress_guard"] = {"passed": len(stress_fails) == 0, "fails": stress_fails}
+if stress_fails:
+    print("  FAIL[stress_guard]:", stress_fails)
+    total_fails += len(stress_fails)
+
+Path(sys.argv[4]).write_text(json.dumps(summary, indent=2, ensure_ascii=False))
+if total_fails > 0:
+    raise SystemExit(f"V3+V4 teacher probe/stress check failed ({total_fails} failure(s))")
+""",
+            str(v3_probe_path),
+            str(v4_probe_path),
+            str(raw_cache_dir),
+            str(probe_teacher_json),
+        ],
+        cwd=repo,
+        env=env,
+    )
 
     # 2. Build raw French corpus (+ strictly natural held-out val texts) & distill train/val JSONL.
     print("\n=== STEP 2: Build corpus & distill train/val ===", flush=True)
@@ -172,14 +258,14 @@ def main() -> None:
     _run(
         [
             sys.executable, "scripts/build_g2p_corpus_fr.py",
-            "--cache-dir", str(TMP_DIR / "raw_cache"),
+            "--cache-dir", str(raw_cache_dir),
             "--output", str(texts_path),
             "--val-output", str(val_texts_path),
             "--val-count", "5500",
             "--wiki-count", "360000",
             "--collector-count", "70000",
             "--lexique-words", "90000",
-            "--synthetic-count", "65000",
+            "--synthetic-count", "100000",
         ],
         cwd=repo,
         env=env,
@@ -195,6 +281,7 @@ def main() -> None:
             "--upsample", "3",
             "--use-spacy-pos",
             "--spacy-model", "fr_core_news_lg",
+            "--v4-cache-dir", str(raw_cache_dir),
             "--workers", "4",
             "--json-out", str(build_stats_json),
         ],
@@ -211,7 +298,7 @@ def main() -> None:
 
     runs = [
         {
-            "name": "g2p_4blk_v2",
+            "name": "g2p_4blk_v4",
             "gpu": 0,
             "channels": "160",
             "feedforward": "448",
@@ -221,7 +308,7 @@ def main() -> None:
             "batch_size": "256",
         },
         {
-            "name": "g2p_4blk_wide_v2",
+            "name": "g2p_4blk_wide_v4",
             "gpu": 1 if n_gpus >= 2 else 0,
             "channels": "192",
             "feedforward": "512",
@@ -350,12 +437,32 @@ def main() -> None:
         onnx_sizes = export_g2p_onnx(model, fp32_onnx, quantize_int8_path=int8_onnx)
         onnx_parity = _verify_onnx_parity(dst_ckpt, fp32_onnx, int8_onnx, repo / "tests/french_phoneme_benchmark.json")
 
+        # Evaluate on out-of-train V3 (99) & V4 (94) contrastive probes
+        probe_scores = {}
+        for plabel, ppath in (("v3_probe", v3_probe_path), ("v4_probe", v4_probe_path)):
+            probe_cases = json.loads(ppath.read_text(encoding="utf-8"))
+            probe_passed = 0
+            probe_fails = []
+            for item in probe_cases:
+                ph = model.predict(item["text"], use_tn=True)
+                joined = " ".join(ph.symbols[1:-1])
+                ok = all(sub in joined for sub in item.get("expect", [])) and all(bad not in joined for bad in item.get("forbid", []))
+                probe_passed += int(ok)
+                if not ok:
+                    probe_fails.append({"id": item["id"], "text": item["text"], "got": joined, "expect": item.get("expect", []), "forbid": item.get("forbid", [])})
+            (WORK_DIR / f"{plabel}_{name}.json").write_text(
+                json.dumps({"passed": probe_passed, "total": len(probe_cases), "fails": probe_fails}, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            probe_scores[plabel] = {"passed": probe_passed, "total": len(probe_cases)}
+
         summary["models"][name] = {
             "blocks": spec["blocks"],
             "params": sum(p.numel() for p in model.parameters()),
             "val": eval_report["val"],
             "e01": {k: v for k, v in eval_report["e01"].items() if k != "failures"},
             "e01_failure_count": len(eval_report["e01"]["failures"]),
+            **probe_scores,
             "sizes_bytes": {
                 "ckpt": dst_ckpt.stat().st_size,
                 "standalone_q8_gguf": standalone_gguf.stat().st_size,

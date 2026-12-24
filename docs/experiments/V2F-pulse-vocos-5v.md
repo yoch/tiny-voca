@@ -11,7 +11,7 @@ provoque en outre un étouffement/souffle prononcé en fin de phrase (`tail N/H 
 
 L'architecture **`V2-F` (`harmonic_mode = "pulse_vocos"`)** remplace la tête cepstrale par une tête spectrale directe
 amplitude + phase avec résidus sous-trame sur bande basse/médium (`vocos_band = [8, 42]`), filtrée par convolution
-linéaire à fenêtre complémentaire (`synth_fft = 512`, `synth_hop = 128`, `harmonic_conv_fft = 1024`).
+linéaire à fenêtre complémentaire (`synth_fft = 256`, `synth_hop = 64`, `harmonic_conv_fft = 512`).
 
 - **Budget :** `2 530 726` paramètres (`-44 %` vs Tier 1 `4,53 M`), config [`configs/v2f_fr5v.json`](../../configs/v2f_fr5v.json).
 - **Entraînement 5 voix (`F1, M1, GF2, NM, SW`, 55,6 h) :** 3 sessions sur 1 × NVIDIA L4 (`bf16`), `0 → 55k → 100k → 125k`,

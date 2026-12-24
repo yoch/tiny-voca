@@ -31,7 +31,7 @@ from .losses import (
     scale_gradient,
 )
 from .model import TinyVoca
-from .text import FRONTEND_RULES_VERSION, frontend_fingerprint, frontend_identity, frontend_rules_fingerprint
+from .text import FRONTEND_RULES_VERSION, frontend, frontend_fingerprint, frontend_identity, frontend_rules_fingerprint
 
 WEIGHTS = {"duration": 1.0, "pause": 1.0, "pitch": 2.0, "pitch_spread": 2.0, "voicing": 1.0, "energy": 1.0, "mel_head": 2.0,
            "stft": 2.0, "mel": 10.0}
@@ -341,7 +341,7 @@ def atomic_save(value, path):
 
 def export_model(model, path, step, annotation=None, frontend_rules=None):
     atomic_save({"format_version": CHECKPOINT_FORMAT, "config": model.config.to_dict(), "step": step,
-                 "frontend": {**frontend_identity(), "fingerprint": frontend_fingerprint(),
+                 "frontend": {**frontend_identity(), "backend": frontend(), "fingerprint": frontend_fingerprint(),
                               "rules_version": FRONTEND_RULES_VERSION,
                               "rules_fingerprint": frontend_rules or frontend_rules_fingerprint()},
                  "annotation": annotation, "model": {k: v.detach().cpu() for k, v in model.state_dict().items()}}, path)

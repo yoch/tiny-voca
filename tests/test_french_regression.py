@@ -17,8 +17,10 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
+import os
 from pathlib import Path
 import re
+import shutil
 import sys
 import unittest
 
@@ -29,6 +31,7 @@ if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
 from helpers import small_config
+from tiny_voca import text as tv_text
 from tiny_voca.infer import PEAK, finished, sentences, speak_text
 from tiny_voca.model import TinyVoca
 from tiny_voca.prosody_fr import (
@@ -41,10 +44,10 @@ from tiny_voca.prosody_fr import (
 )
 from tiny_voca.text import NothingToPronounce, _expand_french_text, normalize_text, phonemize
 
+HAVE_ESPEAK = shutil.which("espeak-ng") is not None or os.path.exists("/usr/lib/x86_64-linux-gnu/libespeak-ng.so.1")
 GOLDEN_PATH = Path(__file__).resolve().parent / "french_golden_cases.json"
 SIMPLE_PATH = Path(__file__).resolve().parent / "french_simple_cases.json"
 E02_PROSODY_PATH = Path(__file__).resolve().parent / "french_e02_prosody_sentences.json"
-import os
 
 DEFAULT_ONNX = Path(os.environ.get(
     "TINY_VOCA_TEST_ONNX",
@@ -71,6 +74,13 @@ class TestFrenchGoldenNonRegression(unittest.TestCase):
         cls.simple_cases = json.loads(SIMPLE_PATH.read_text(encoding="utf-8"))["cases"]
         cls.e02_sentences = json.loads(E02_PROSODY_PATH.read_text(encoding="utf-8"))
 
+    def setUp(self):
+        self._prev_frontend = tv_text.frontend()
+        tv_text.set_frontend("espeak")
+
+    def tearDown(self):
+        tv_text.set_frontend(self._prev_frontend)
+
     def _assert_case_common(self, case: dict):
         cid = case["id"]
         utt_list = _run_pipeline(case["text"])
@@ -89,11 +99,13 @@ class TestFrenchGoldenNonRegression(unittest.TestCase):
             self.assertNotIn(bad, joined_ipa, f"{cid}: forbidden IPA {bad!r} appeared in:\n{joined_ipa}")
         return utt_list
 
+    @unittest.skipUnless(HAVE_ESPEAK, "requires espeak-ng or libespeak-ng")
     def test_layer1_phonetic_golden_suite(self):
         for case in self.cases:
             with self.subTest(case=case["id"]):
                 self._assert_case_common(case)
 
+    @unittest.skipUnless(HAVE_ESPEAK, "requires espeak-ng or libespeak-ng")
     def test_simple_french_non_regression_suite(self):
         for case in self.simple_cases:
             cid = case["id"]
@@ -114,6 +126,7 @@ class TestFrenchGoldenNonRegression(unittest.TestCase):
                     else:
                         self.assertEqual(utt_list[-1][1].symbols[-2], exp, cid)
 
+    @unittest.skipUnless(HAVE_ESPEAK, "requires espeak-ng or libespeak-ng")
     def test_ordinary_french_e02_corpus_canary(self):
         for item in self.e02_sentences:
             cid = item["id"]
@@ -127,6 +140,7 @@ class TestFrenchGoldenNonRegression(unittest.TestCase):
                 expanded = _expand_french_text(normalize_text(cleaned))
                 self.assertEqual(_WORD_RE.findall(expanded), _WORD_RE.findall(normalize_text(raw)), cid)
 
+    @unittest.skipUnless(HAVE_ESPEAK, "requires espeak-ng or libespeak-ng")
     def test_layer2_onnx_duration_invariants(self):
         if not DEFAULT_ONNX.exists():
             self.skipTest(f"Local ONNX not present at {DEFAULT_ONNX}")
@@ -193,7 +207,7 @@ class TestFrenchGoldenNonRegression(unittest.TestCase):
                         unit_word_re.search(expanded),
                         f"False unit expansion for {phrase!r} -> {expanded!r}",
                     )
-                    if apo == "'" and num in ("2014", "3"):
+                    if HAVE_ESPEAK and apo == "'" and num in ("2014", "3"):
                         self.assertEqual(phonemize(cleaned).unknown, (), phrase)
 
         ordinal_word_re = re.compile(r"(?:ième|premier|première)", re.IGNORECASE)
@@ -206,14 +220,15 @@ class TestFrenchGoldenNonRegression(unittest.TestCase):
                     f"False Roman ordinal expansion for {ctx!r} -> {expanded!r}",
                 )
 
-        for acr, spoken in _FR_ACRONYM_OVERRIDES.items():
-            ph = phonemize(prepare_french_tts_text(acr))
-            self.assertEqual(ph.unknown, (), acr)
-            self.assertGreaterEqual(len(ph.symbols), 4, f"{acr} -> {spoken!r}")
-        for user, spoken in _EMAIL_LOCAL_INITIALISMS.items():
-            ph = phonemize(prepare_french_tts_text(f"{user}@exemple.fr"))
-            self.assertEqual(ph.unknown, (), f"{user} -> {spoken!r}")
-            self.assertGreaterEqual(len(ph.symbols), 8, user)
+        if HAVE_ESPEAK:
+            for acr, spoken in _FR_ACRONYM_OVERRIDES.items():
+                ph = phonemize(prepare_french_tts_text(acr))
+                self.assertEqual(ph.unknown, (), acr)
+                self.assertGreaterEqual(len(ph.symbols), 4, f"{acr} -> {spoken!r}")
+            for user, spoken in _EMAIL_LOCAL_INITIALISMS.items():
+                ph = phonemize(prepare_french_tts_text(f"{user}@exemple.fr"))
+                self.assertEqual(ph.unknown, (), f"{user} -> {spoken!r}")
+                self.assertGreaterEqual(len(ph.symbols), 8, user)
 
         # Every _UNIT_ID_NOUNS entry must block single-letter A/V/W expansion.
         for noun in sorted(_UNIT_ID_NOUNS):
@@ -222,9 +237,10 @@ class TestFrenchGoldenNonRegression(unittest.TestCase):
             self.assertIsNone(unit_word_re.search(cleaned), f"{noun!r} leaked unit in {cleaned!r}")
 
         # Lexicon overrides: valid IPA with 0 <unk>, and strict word-boundary guards.
-        for word in ("GitHub", "Metz", "Chamonix", "Auxerre", "Bruxelles", "Troyes", "Avoriaz", "jadis", "Jadis", "cassis", "Cassis", "ananas", "Ananas"):
-            ph = phonemize(prepare_french_tts_text(word))
-            self.assertEqual(ph.unknown, (), word)
+        if HAVE_ESPEAK:
+            for word in ("GitHub", "Metz", "Chamonix", "Auxerre", "Bruxelles", "Troyes", "Avoriaz", "jadis", "Jadis", "cassis", "Cassis", "ananas", "Ananas"):
+                ph = phonemize(prepare_french_tts_text(word))
+                self.assertEqual(ph.unknown, (), word)
         for non_target in ("ametz", "troisièmes", "bruxellois"):
             self.assertEqual(prepare_french_tts_text(non_target), non_target)
 
@@ -242,6 +258,7 @@ class TestFrenchGoldenNonRegression(unittest.TestCase):
                 e1 = _expand_french_text(normalize_text(t1))
                 self.assertEqual(_expand_french_text(normalize_text(e1)), e1, cid)
 
+    @unittest.skipUnless(HAVE_ESPEAK, "requires espeak-ng or libespeak-ng")
     def test_unicode_whitespace_and_typography_invariance(self):
         pairs = [
             ("Bonjour ! Ça va ?", "Bonjour\u00a0!\u202fÇa va\u2009?"),
@@ -258,6 +275,7 @@ class TestFrenchGoldenNonRegression(unittest.TestCase):
                 ids_b = [u[1].ids for u in _run_pipeline(b)]
                 self.assertEqual(ids_a, ids_b)
 
+    @unittest.skipUnless(HAVE_ESPEAK, "requires espeak-ng or libespeak-ng")
     def test_speak_text_end_to_end_real_french_pipeline(self):
         torch.manual_seed(0)
         cfg = dataclasses.replace(small_config(), max_tokens=96)

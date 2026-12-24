@@ -4,7 +4,7 @@
 
 import { readGGUF } from "./tiny-voca.js";
 
-export const MICRO_TN_VERSION = 4;
+export const MICRO_TN_VERSION = 5;
 
 export class NothingToPronounce extends Error {
   constructor(message = "the text has nothing to pronounce") {
@@ -44,6 +44,7 @@ const QUOTE_MAP = {
   "[": "(", "{": "(", "]": ")", "}": ")",
 };
 const EMAIL_LOCAL_INITIALISMS = new Set(["dpo", "rh", "drh", "sav", "ceo", "cto", "pdg", "hr", "it"]);
+const CCTLD_INITIALISMS = new Set(["fr", "uk", "ch", "be", "de", "ca", "io", "eu", "ai", "tv", "it", "es", "nl", "jp"]);
 const MIXED_FRAC_WORDS = {
   "½": "et demi",
   "¼": "et un quart",
@@ -369,6 +370,10 @@ export function prepareFrenchStructure(text) {
   text = text.replace(new RegExp(`${BL}Dr\\.?\\s+(?=[A-ZÀ-ÖØ-ÞŒ])`, "gu"), "Docteur ");
   text = text.replace(new RegExp(`${BL}Av\\.\\s+(?=(?:[A-ZÀ-ÖØ-ÞŒ]|(?:de|du|des)\\s|d['’]|l['’]))(?!J\\.-?C)`, "gu"), "Avenue ");
   text = text.replace(new RegExp(`${BL}av\\.\\s+(?=(?:[A-ZÀ-ÖØ-ÞŒ]|(?:de|du|des)\\s|d['’]|l['’]))(?!J\\.-?C)`, "gu"), "avenue ");
+  text = text.replace(new RegExp(`${BL}Bd\\.\\s+(?=(?:[A-ZÀ-ÖØ-ÞŒ]|(?:de|du|des)\\s|d['’]|l['’]))`, "gu"), "Boulevard ");
+  text = text.replace(new RegExp(`${BL}bd\\.\\s+(?=(?:[A-ZÀ-ÖØ-ÞŒ]|(?:de|du|des)\\s|d['’]|l['’]))`, "gu"), "boulevard ");
+  text = text.replace(new RegExp(`${BL}St\\.\\s+(?=[A-ZÀ-ÖØ-ÞŒ])`, "gu"), "Saint ");
+  text = text.replace(new RegExp(`${BL}Ste\\.\\s+(?=[A-ZÀ-ÖØ-ÞŒ])`, "gu"), "Sainte ");
   text = text.replace(new RegExp(`${BL}Bât\\.\\s*`, "gu"), "Bâtiment ");
   text = text.replace(new RegExp(`${BL}bât\\.\\s*`, "gu"), "bâtiment ");
   text = text.replace(new RegExp(`${BL}Esc\\.\\s*`, "gu"), "Escalier ");
@@ -389,12 +394,14 @@ export function prepareFrenchStructure(text) {
   text = text.replace(new RegExp(`${BL}av\\.\\s*J\\.-?C\\.?`, "gu"), keepDot("avant Jésus-Christ"));
   text = text.replace(new RegExp(`${BL}ap\\.\\s*J\\.-?C\\.?`, "gu"), keepDot("après Jésus-Christ"));
   text = text.replace(new RegExp(`${BL}par\\s+ex\\.`, "gu"), "par exemple");
+  text = text.replace(new RegExp(`${BL}[Cc]f\\.\\s*`, "gu"), "confère ");
   text = text.replace(new RegExp(`${BL}etc\\.`, "gu"), keepDot("et cetera"));
   text = text.replace(new RegExp(`${BL}hab\\./`, "gu"), "habitants par ");
   text = text.replace(new RegExp(`${BL}p\\.\\s*(?=\\d)`, "gu"), "page ");
   text = text.replace(new RegExp(`${BL}fig\\.\\s*(?=\\d)`, "gu"), "figure ");
   text = text.replace(new RegExp(`${BL}vol\\.\\s*(?=\\d)`, "gu"), "volume ");
-  text = text.replace(new RegExp(`${BL}chap\\.\\s*(?=\\d)`, "gu"), "chapitre ");
+  text = text.replace(new RegExp(`${BL}Chap\\.\\s*(?=\\d|[IVX]+${BR})`, "gu"), "Chapitre ");
+  text = text.replace(new RegExp(`${BL}chap\\.\\s*(?=\\d|[IVX]+${BR})`, "gu"), "chapitre ");
   text = text.replace(new RegExp(`${BL}env\\.\\s*(?=\\d)`, "gu"), "environ ");
   return text;
 }
@@ -409,6 +416,8 @@ export function normalizeFrenchForG2P(text) {
   text = text.replace(/(\d)\s*([½¼¾⅓⅔])/g, (_, d, f) => `${d} ${MIXED_FRAC_WORDS[f]}`);
   text = text.replace(/(?<!\d)½/g, "1/2").replace(/(?<!\d)¼/g, "1/4").replace(/(?<!\d)¾/g, "3/4")
              .replace(/(?<!\d)⅓/g, "1/3").replace(/(?<!\d)⅔/g, "2/3");
+  text = text.replace(new RegExp(`(${UNIT_NUM_SRC})\\s*m[³3]/s(?![\\p{L}\\p{N}_²³])`, "gu"), (_, n) => formatUnit(n, "mètre cube par seconde", "mètres cubes par seconde"));
+  text = text.replace(new RegExp(`(${UNIT_NUM_SRC})\\s*m[³3]/h(?![\\p{L}\\p{N}_²³])`, "gu"), (_, n) => formatUnit(n, "mètre cube par heure", "mètres cubes par heure"));
   text = text.replace(new RegExp(`(${UNIT_NUM_SRC})\\s*km²(?![\\p{L}\\p{N}_²³])`, "gu"), (_, n) => formatUnit(n, "kilomètre carré", "kilomètres carrés"));
   text = text.replace(new RegExp(`(${UNIT_NUM_SRC})\\s*cm²(?![\\p{L}\\p{N}_²³])`, "gu"), (_, n) => formatUnit(n, "centimètre carré", "centimètres carrés"));
   text = text.replace(new RegExp(`(${UNIT_NUM_SRC})\\s*mm²(?![\\p{L}\\p{N}_²³])`, "gu"), (_, n) => formatUnit(n, "millimètre carré", "millimètres carrés"));
@@ -437,12 +446,19 @@ export function normalizeFrenchForG2P(text) {
   text = text.replace(new RegExp(`${BL}([Gg]rand)'(?=[bcdfghjklmnpqrstvwxzçBDFGHJKLMNPQRSTVWXZÇ])`, "gu"), "$1-");
 
   // 2. Emails, URLs & phone numbers.
-  const cleanHost = (h) => h.replace(/^www\./i, "trois double vé point ").replace(/\./g, " point ").replace(/-/g, " tiret ");
+  const cleanDomain = (dom) => {
+    const parts = dom.split(".");
+    if (parts.length >= 2 && CCTLD_INITIALISMS.has(parts[parts.length - 1].toLowerCase())) {
+      parts[parts.length - 1] = parts[parts.length - 1].toUpperCase();
+    }
+    return parts.map((p) => p.replace(/-/g, " tiret ")).join(" point ");
+  };
+  const cleanHost = (h) => (/^www\./i.test(h) ? "trois double vé point " + cleanDomain(h.slice(4)) : cleanDomain(h));
   text = text.replace(new RegExp(`${BL}([A-Za-z0-9._%+\\-]+)@([A-Za-z0-9.\\-]+\\.[A-Za-z]{2,})${BR}`, "gu"), (_, u, d) => {
     const user = EMAIL_LOCAL_INITIALISMS.has(u.toLowerCase())
       ? u.toUpperCase()
       : u.replace(/\./g, " point ").replace(/_/g, " ").replace(/-/g, " tiret ");
-    return `${user} arobase ${d.replace(/\./g, " point ").replace(/-/g, " tiret ")}`;
+    return `${user} arobase ${cleanDomain(d)}`;
   });
   text = text.replace(new RegExp(`${BL}https?://([A-Za-z0-9.\\-]+[A-Za-z0-9\\-]+(?:/(?:[^\\s,;)]*[^\\s,;).!?])?)?)`, "gu"), (_, raw) => {
     const clean = raw.replace(/\/+$/, "");
@@ -482,7 +498,12 @@ export function normalizeFrenchForG2P(text) {
   // 5. Fractions, dimensions & multipliers.
   text = text.replace(new RegExp(`${BL}24\\s*h\\s*/\\s*24${BR}`, "giu"), "vingt-quatre heures sur vingt-quatre");
   text = text.replace(new RegExp(`${BL}7\\s*j\\s*/\\s*7${BR}`, "giu"), "sept jours sur sept");
-  text = text.replace(new RegExp(`(?<![\\d,.])1(?:/|\\u2044)2\\s+heure${BR}`, "giu"), "une demi-heure");
+  text = text.replace(new RegExp(`(?<![\\d,.])1(?:/|\\u2044)2\\s*(?:heure|h)(?![\\p{L}\\p{N}_'’ʼ])`, "giu"), "une demi-heure");
+  text = text.replace(new RegExp(`(?<![\\d,.])1(?:/|\\u2044)2\\s*[Ll](?![\\p{L}\\p{N}_'’ʼ])`, "gu"), "un demi-litre");
+  text = text.replace(new RegExp(`(?<![\\d,.])1(?:/|\\u2044)4\\s*[Ll](?![\\p{L}\\p{N}_'’ʼ])`, "gu"), "un quart de litre");
+  text = text.replace(new RegExp(`(?<![\\d,.])3(?:/|\\u2044)4\\s*[Ll](?![\\p{L}\\p{N}_'’ʼ])`, "gu"), "trois quarts de litre");
+  text = text.replace(new RegExp(`(?<![\\d,.])1(?:/|\\u2044)2\\s*kg(?![\\p{L}\\p{N}_'’ʼ])`, "gu"), "un demi-kilogramme");
+  text = text.replace(new RegExp(`(?<![\\d,.])1(?:/|\\u2044)2\\s*km(?![\\p{L}\\p{N}_'’ʼ])`, "gu"), "un demi-kilomètre");
   text = text.replace(new RegExp(`(?<![\\d,.])1(?:/|\\u2044)2${BR}`, "gu"), "un demi")
              .replace(new RegExp(`(?<![\\d,.])1(?:/|\\u2044)3${BR}`, "gu"), "un tiers")
              .replace(new RegExp(`(?<![\\d,.])2(?:/|\\u2044)3${BR}`, "gu"), "deux tiers")
@@ -504,6 +525,11 @@ export function normalizeFrenchForG2P(text) {
     const head = clockHead(h);
     return !mStr || mStr === "00" ? head : `${head} ${intToFrench(Number(mStr))}`;
   };
+  const fmtMinSec = (_, mStr, sStr) => {
+    const m = Number(mStr), s = Number(sStr);
+    return `${intToFrenchStr(String(m), true)} ${m < 2 ? "minute" : "minutes"} ${intToFrenchStr(String(s), true)} ${s < 2 ? "seconde" : "secondes"}`;
+  };
+  text = text.replace(new RegExp(`${BL}(\\d{1,3})\\s*min\\s*([0-5]?\\d)\\s*s(?![\\p{L}\\p{N}_'’ʼ])`, "gu"), fmtMinSec);
   text = text.replace(new RegExp(`${BL}(\\d{1,3})\\s*[hH]\\s*([0-5]\\d)\\s*min${BR}`, "gu"), fmtClockMin);
   text = text.replace(new RegExp(`${BL}(\\d{1,3})\\s*[hH](?:\\s*([0-5]\\d))?${BR}`, "gu"), fmtClock);
   text = text.replace(new RegExp(`${BL}([01]?\\d|2[0-3]):([0-5]\\d)${BR}`, "gu"), fmtClock);
@@ -524,6 +550,8 @@ export function normalizeFrenchForG2P(text) {
     ["€", "million d'euros", "millions d'euros", "milliard d'euros", "milliards d'euros", "mille euros"],
     [`EUR${BR}`, "million d'euros", "millions d'euros", "milliard d'euros", "milliards d'euros", "mille euros"],
     ["\\$", "million de dollars", "millions de dollars", "milliard de dollars", "milliards de dollars", "mille dollars"],
+    [`USD${BR}`, "million de dollars", "millions de dollars", "milliard de dollars", "milliards de dollars", "mille dollars"],
+    [`CHF${BR}`, "million de francs suisses", "millions de francs suisses", "milliard de francs suisses", "milliards de francs suisses", "mille francs suisses"],
     ["£", "million de livres", "millions de livres", "milliard de livres", "milliards de livres", "mille livres"],
   ]) {
     text = text.replace(new RegExp(`(${numSrc}(?:[.,]\\d+)?)\\s*Md\\s*${esc}`, "gu"), (_, n) => formatUnit(n, smd, pmd));
@@ -537,9 +565,11 @@ export function normalizeFrenchForG2P(text) {
   text = text.replace(new RegExp(`(?:€|EUR${BR})\\s*(${numSrc})[.,](\\d{2})${BR}`, "gu"), euroCents);
   text = text.replace(new RegExp(`(?:€|EUR${BR})\\s*(${numSrc}(?:[.,]\\d+)?)${BR}`, "gu"), (_, n) => formatUnit(n, "euro", "euros"));
   text = text.replace(/€/g, " euros ");
-  text = text.replace(new RegExp(`\\$\\s*(${numSrc}(?:[.,]\\d+)?)${BR}`, "gu"), (_, n) => formatUnit(n, "dollar", "dollars"));
-  text = text.replace(new RegExp(`(${numSrc}(?:[.,]\\d+)?)\\s*\\$`, "gu"), (_, n) => formatUnit(n, "dollar", "dollars"));
+  text = text.replace(new RegExp(`(?:\\$|USD${BR})\\s*(${numSrc}(?:[.,]\\d+)?)${BR}`, "gu"), (_, n) => formatUnit(n, "dollar", "dollars"));
+  text = text.replace(new RegExp(`(${numSrc}(?:[.,]\\d+)?)\\s*(?:\\$|USD${BR})`, "gu"), (_, n) => formatUnit(n, "dollar", "dollars"));
   text = text.replace(/\$/g, " dollars ");
+  text = text.replace(new RegExp(`CHF${BR}\\s*(${numSrc}(?:[.,]\\d+)?)${BR}`, "gu"), (_, n) => formatUnit(n, "franc suisse", "francs suisses"));
+  text = text.replace(new RegExp(`(${numSrc}(?:[.,]\\d+)?)\\s*CHF${BR}`, "gu"), (_, n) => formatUnit(n, "franc suisse", "francs suisses"));
   text = text.replace(new RegExp(`£\\s*(${numSrc}(?:[.,]\\d+)?)${BR}`, "gu"), (_, n) => formatUnit(n, "livre", "livres", true));
   text = text.replace(new RegExp(`(${numSrc}(?:[.,]\\d+)?)\\s*£`, "gu"), (_, n) => formatUnit(n, "livre", "livres", true));
   text = text.replace(/£/g, " livres ");
@@ -555,6 +585,8 @@ export function normalizeFrenchForG2P(text) {
   for (const [re, sing, plur, fem] of MEASUREMENT_UNITS) {
     text = text.replace(re, (_, n) => formatUnit(n, sing, plur, fem));
   }
+  text = text.replace(new RegExp(`(?<![\\p{L}\\p{N}_.,-])(\\d{1,3}(?:[.,]\\d+)?)s(?![\\p{L}\\p{N}_'’ʼ])`, "gu"),
+    (_, n) => formatUnit(n, "seconde", "secondes", true));
   for (const [re, sing, plur, isAmp] of SINGLE_LETTER_UNITS) {
     text = text.replace(re, (match, n, offset, full) => {
       const prev = full.slice(0, offset).match(/([A-Za-zÀ-ÖØ-öø-ÿŒœ]+)\.?\s*$/);
@@ -849,7 +881,7 @@ export class FrenchG2P {
     if (!meta["g2p.config_json"]) throw new Error("missing g2p.config_json in GGUF metadata");
     this.config = JSON.parse(meta["g2p.config_json"]);
     this.microTnVersion = meta["g2p.micro_tn_version"] ?? null;
-    if (this.microTnVersion !== null && this.microTnVersion !== MICRO_TN_VERSION) {
+    if (this.microTnVersion !== null && this.microTnVersion > MICRO_TN_VERSION) {
       console.warn(
         `FrenchG2P: GGUF was trained with micro_tn_version=${this.microTnVersion}, ` +
         `runtime uses MICRO_TN_VERSION=${MICRO_TN_VERSION}`,

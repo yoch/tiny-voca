@@ -32,14 +32,16 @@ FRONTEND_VERSION = 4
 FRONTEND_RULES_VERSION = 4
 ESPEAK_VOICE = "fr"
 SEPARATOR = "_"
-FRONTENDS = ("espeak", "neural")
+FRONTENDS = ("neural", "espeak")
 FRONTEND_VARIABLE = "TINY_VOCA_FRONTEND"
 G2P_PATH_VARIABLE = "TINY_VOCA_G2P"
-_frontend = os.environ.get(FRONTEND_VARIABLE, "neural" if os.environ.get(G2P_PATH_VARIABLE) else "espeak")
+_frontend = os.environ.get(FRONTEND_VARIABLE, "neural")
 if _frontend not in FRONTENDS:
     raise ValueError(f"{FRONTEND_VARIABLE} must be one of {FRONTENDS}, not {_frontend!r}")
+_NEURAL_G2P_LOCK = threading.Lock()
 _neural_g2p = None
 _neural_g2p_source = None
+_neural_g2p_id = None
 
 PAD, BOS, EOS, SP, UNK = "<pad>", "<bos>", "<eos>", "<sp>", "<unk>"
 SPECIALS = (PAD, BOS, EOS, SP, UNK)
@@ -377,36 +379,62 @@ def set_frontend(name):
     _frontend = name
 
 
-def set_neural_g2p(model_or_path, device="cpu"):
+def set_neural_g2p(model_or_path, device="cpu", g2p_id=None):
     """Configure the neural FrenchG2P backend (``.pt`` checkpoint, ``.onnx`` file, or model instance)
     and switch the active frontend to ``"neural"`` (zero eSpeak NG dependency at runtime)."""
-    global _neural_g2p, _neural_g2p_source, _frontend
-    if isinstance(model_or_path, (str, os.PathLike)):
-        from .g2p_fr import load_g2p
+    global _neural_g2p, _neural_g2p_source, _neural_g2p_id, _frontend
+    from .g2p_fr import g2p_model_id, load_g2p
 
-        _neural_g2p = load_g2p(model_or_path, device=device)
-        _neural_g2p_source = str(model_or_path)
-    else:
-        _neural_g2p = model_or_path
-        _neural_g2p_source = getattr(model_or_path, "path", "in-memory")
-    _frontend = "neural"
-    return _neural_g2p
+    with _NEURAL_G2P_LOCK:
+        if isinstance(model_or_path, (str, os.PathLike)):
+            loaded = load_g2p(model_or_path, device=device)
+            _neural_g2p = loaded
+            _neural_g2p_source = str(model_or_path)
+            _neural_g2p_id = str(g2p_id) if g2p_id else g2p_model_id(loaded)
+        else:
+            _neural_g2p = model_or_path
+            _neural_g2p_source = str(getattr(model_or_path, "path", "in-memory"))
+            _neural_g2p_id = str(g2p_id) if g2p_id else g2p_model_id(model_or_path)
+        _frontend = "neural"
+        return _neural_g2p
+
+
+def reset_neural_g2p():
+    """Clear any cached in-process neural FrenchG2P instance (mainly for tests)."""
+    global _neural_g2p, _neural_g2p_source, _neural_g2p_id
+    with _NEURAL_G2P_LOCK:
+        _neural_g2p = None
+        _neural_g2p_source = None
+        _neural_g2p_id = None
+
+
+def _resolved_neural_g2p_id():
+    if _neural_g2p_id is not None:
+        return _neural_g2p_id
+    from .g2p_fr import DEFAULT_G2P_ID, g2p_model_id
+
+    env_path = os.environ.get(G2P_PATH_VARIABLE)
+    if env_path:
+        return g2p_model_id(env_path)
+    return DEFAULT_G2P_ID
 
 
 def _get_neural_g2p():
-    global _neural_g2p, _neural_g2p_source
-    if _neural_g2p is None:
-        env_path = os.environ.get(G2P_PATH_VARIABLE)
-        if not env_path:
-            raise RuntimeError(
-                f"Neural G2P backend is active but no model is loaded: pass --g2p <path>, "
-                f"call set_neural_g2p(...), or set {G2P_PATH_VARIABLE}=<path>."
-            )
-        from .g2p_fr import load_g2p
+    global _neural_g2p, _neural_g2p_source, _neural_g2p_id
+    if _neural_g2p is not None:
+        return _neural_g2p
+    with _NEURAL_G2P_LOCK:
+        if _neural_g2p is not None:
+            return _neural_g2p
+        from .g2p_fr import default_g2p_path, g2p_model_id, load_g2p
 
-        _neural_g2p = load_g2p(env_path)
-        _neural_g2p_source = env_path
-    return _neural_g2p
+        env_path = os.environ.get(G2P_PATH_VARIABLE)
+        path = env_path if env_path else default_g2p_path()
+        loaded = load_g2p(path)
+        _neural_g2p = loaded
+        _neural_g2p_source = str(path)
+        _neural_g2p_id = g2p_model_id(loaded)
+        return _neural_g2p
 
 
 def frontend_identity():
@@ -422,7 +450,13 @@ def frontend_identity():
 def frontend_runtime():
     """What an annotation/inference run records about the exact program behind its tokens."""
     if _frontend == "neural":
-        return {"frontend": "neural", "g2p_source": str(_neural_g2p_source or os.environ.get(G2P_PATH_VARIABLE, ""))}
+        from .g2p_fr import DEFAULT_G2P_FILENAME
+
+        return {
+            "frontend": "neural",
+            "g2p_id": _resolved_neural_g2p_id(),
+            "g2p_source": str(_neural_g2p_source or os.environ.get(G2P_PATH_VARIABLE) or DEFAULT_G2P_FILENAME),
+        }
     return {"espeak_version": espeak_version()}
 
 
@@ -444,9 +478,18 @@ def frontend_rules_identity():
     """Effective phonetic-rule identity tracked separately from vocabulary compatibility.
 
     Separating vocabulary compatibility (``frontend_fingerprint()``) from effective
-    phonemization rules prevents stale pre-E01 annotations from being reused silently
-    while keeping earlier format-4 checkpoints loadable for inference.
+    phonemization rules prevents stale pre-E01 or cross-backend annotations from being
+    reused silently while keeping earlier format-4 checkpoints loadable for inference.
     """
+    if _frontend == "neural":
+        from .g2p_fr import MICRO_TN_VERSION
+
+        return {
+            "vocab_fingerprint": frontend_fingerprint(),
+            "backend": "neural",
+            "micro_tn_version": MICRO_TN_VERSION,
+            "g2p_id": _resolved_neural_g2p_id(),
+        }
     return {
         "vocab_fingerprint": frontend_fingerprint(),
         "rules_version": FRONTEND_RULES_VERSION,

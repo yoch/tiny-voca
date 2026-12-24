@@ -21,6 +21,7 @@ from collections import Counter, defaultdict
 import concurrent.futures
 import hashlib
 import json
+import os
 from pathlib import Path
 import time
 import numpy as np
@@ -29,8 +30,9 @@ import torch
 from .align import ALIGNER_MODEL, AlignmentSettings, PhoneRecognizer, align_utterance
 from .config import ANNOTATION_VERSION, Config
 from .journal import append, atomic_json, file_hash, recover
-from .text import (FRONTEND_RULES_VERSION, PHONE_SET, SYMBOL_TO_ID, UNK, VOICELESS, VOWEL_SET, Phonemized,
-                   frontend_fingerprint, frontend_identity, frontend_rules_fingerprint, frontend_runtime, phonemize)
+from .text import (FRONTEND_RULES_VERSION, FRONTENDS, G2P_PATH_VARIABLE, PHONE_SET, SYMBOL_TO_ID, UNK, VOICELESS,
+                   VOWEL_SET, Phonemized, _get_neural_g2p, frontend, frontend_fingerprint, frontend_identity,
+                   frontend_rules_fingerprint, frontend_runtime, phonemize, set_frontend, set_neural_g2p)
 
 SPLITS = ("train", "validation", "test")
 FRICATIVES = frozenset(("f", "s", "ʃ"))
@@ -68,6 +70,8 @@ def phonemize_texts(rows, cache, workers=16, log=print):
             todo[row["text_hash"]] = row["text"]
     if todo:
         log(f"phonemizing {len(todo)} distinct texts")
+        if frontend() == "neural":
+            _get_neural_g2p()  # ensure single thread-safe load before ThreadPoolExecutor
         with cache.open("a", encoding="utf-8") as stream, concurrent.futures.ThreadPoolExecutor(workers) as pool:
             for key, result in zip(todo, pool.map(phonemize, todo.values())):
                 known[key] = result
@@ -144,6 +148,11 @@ def main():
     parser.add_argument("--dataset-revision", required=True)
     parser.add_argument("--config", type=Path)
     parser.add_argument("--device", default="cuda")
+    parser.add_argument("--frontend", choices=FRONTENDS, default=None,
+                        help="Phonemizer backend (default: neural, or TINY_VOCA_FRONTEND)")
+    parser.add_argument("--g2p", type=Path,
+                        default=Path(os.environ[G2P_PATH_VARIABLE]) if os.environ.get(G2P_PATH_VARIABLE) else None,
+                        help="Path to neural FrenchG2P (.pt or .onnx) checkpoint")
     parser.add_argument("--splits", nargs="+", default=list(SPLITS), choices=SPLITS)
     parser.add_argument("--limit", type=int, help="Annotate only the first N rows per split (smoke test; never complete)")
     parser.add_argument("--resume", action="store_true")
@@ -158,6 +167,10 @@ def main():
     parser.add_argument("--min-phones-per-second", type=float, default=4.0)
     parser.add_argument("--max-phones-per-second", type=float, default=30.0)
     args = parser.parse_args()
+    if args.g2p is not None:
+        set_neural_g2p(args.g2p, device=args.device)
+    elif args.frontend:
+        set_frontend(args.frontend)
     config = Config.from_dict(json.loads(args.config.read_text())) if args.config else Config()
     settings = AlignmentSettings(min_pause_frames=args.min_pause_frames)
     limits = {key: getattr(args, key) for key in ("max_weak_phone_fraction", "min_token_probability", "max_phone_frames",

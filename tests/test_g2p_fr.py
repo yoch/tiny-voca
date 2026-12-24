@@ -548,7 +548,7 @@ console.log(JSON.stringify({{
             self.assertTrue(out["finite"])
             self.assertTrue(out["caughtUnpronounceable"])
             self.assertEqual(out["emojiLen"], len("Bonjour 😀 !"))
-            self.assertEqual(out["metaTnVer"], 4)
+            self.assertEqual(out["metaTnVer"], 5)
             self.assertEqual(out["metaFeVer"], 4)
             self.assertEqual(out["readyVoices"], ["F1", "M1", "GF2", "NM", "SW"])
             self.assertEqual(out["readyRate"], 24000)
@@ -586,11 +586,16 @@ console.log(JSON.stringify({{
         def _forbid_espeak(*_args, **_kwargs):
             raise AssertionError("eSpeak NG must never be called when neural frontend is active")
 
+        prev_frontend = tv_text.frontend()
+        tv_text.set_frontend("espeak")
+        fp_before = tv_text.frontend_fingerprint()
+        rules_espeak = tv_text.frontend_rules_fingerprint()
+
         with tempfile.TemporaryDirectory() as tmp:
             td = Path(tmp)
             pt_path = td / "g2p.pt"
             onnx_path = td / "g2p.onnx"
-            torch.save({"config": g2p.config.to_dict(), "state_dict": g2p.state_dict()}, pt_path)
+            torch.save({"config": g2p.config.to_dict(), "state_dict": g2p.state_dict(), "g2p_id": "test_g2p_v1"}, pt_path)
             export_g2p_onnx(g2p, onnx_path)
 
             try:
@@ -599,7 +604,7 @@ console.log(JSON.stringify({{
                         tv_text.set_neural_g2p(model_path)
                         self.assertEqual(tv_text.frontend(), "neural")
                         self.assertEqual(tv_text.frontend_fingerprint(), fp_before)
-                        self.assertEqual(tv_text.frontend_rules_fingerprint(), rules_before)
+                        self.assertNotEqual(tv_text.frontend_rules_fingerprint(), rules_espeak)
                         self.assertEqual(tv_text.frontend_runtime()["frontend"], "neural")
                         ph = tv_text.phonemize(raw_phrase)
                         self.assertEqual(list(ph.ids), ids)
@@ -610,7 +615,106 @@ console.log(JSON.stringify({{
                         self.assertEqual(len(spoken), 1)
                         self.assertEqual(list(spoken[0].ids), ids)
             finally:
-                tv_text.set_frontend("espeak")
+                tv_text.reset_neural_g2p()
+                tv_text.set_frontend(prev_frontend)
+
+    def test_default_neural_lazy_download_sha_lock_match_and_export_metadata(self):
+        import concurrent.futures
+        import hashlib
+        import os
+        from unittest.mock import patch
+        import tiny_voca.export as tv_export
+        import tiny_voca.g2p_fr as g2p_mod
+        import tiny_voca.infer as infer
+        import tiny_voca.text as tv_text
+        from tiny_voca.model import TinyVoca
+        from tiny_voca.train import export_model
+        from helpers import small_config
+
+        prev_frontend = tv_text.frontend()
+        torch.manual_seed(11)
+        g2p = FrenchG2P(G2PConfig(channels=32, heads=2, feedforward=64, blocks=("convnext:1", "attn"), upsample=3)).eval()
+
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                td = Path(tmp)
+                ckpt_path = td / "default_g2p.pt"
+                torch.save({"config": g2p.config.to_dict(), "state_dict": g2p.state_dict()}, ckpt_path)
+                good_sha = hashlib.sha256(ckpt_path.read_bytes()).hexdigest()
+
+                # 1. Lazy download via mocked hf_hub_download, SHA-256 check, and thread-safe single load.
+                tv_text.reset_neural_g2p()
+                tv_text.set_frontend("neural")
+                calls = []
+
+                def fake_download(repo_id, filename, revision):
+                    calls.append((repo_id, filename, revision))
+                    return str(ckpt_path)
+
+                with patch.dict("os.environ", {}, clear=False), \
+                     patch("huggingface_hub.hf_hub_download", side_effect=fake_download), \
+                     patch.object(g2p_mod, "DEFAULT_G2P_SHA256", good_sha):
+                    os.environ.pop(tv_text.G2P_PATH_VARIABLE, None)
+                    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+                        futs = [pool.submit(tv_text._get_neural_g2p) for _ in range(8)]
+                        loaded = [f.result() for f in futs]
+                    self.assertEqual(len(calls), 1)
+                    self.assertEqual(calls[0], (g2p_mod.DEFAULT_G2P_REPO, g2p_mod.DEFAULT_G2P_FILENAME, g2p_mod.DEFAULT_G2P_REVISION))
+                    self.assertTrue(all(m is loaded[0] for m in loaded))
+
+                # 2. SHA-256 mismatch is rejected explicitly.
+                tv_text.reset_neural_g2p()
+                with patch("huggingface_hub.hf_hub_download", return_value=str(ckpt_path)), \
+                     patch.object(g2p_mod, "DEFAULT_G2P_SHA256", "0" * 64):
+                    with self.assertRaisesRegex(RuntimeError, "SHA-256 mismatch"):
+                        g2p_mod.default_g2p_path()
+
+                # 3. Offline download failure raises clear error without falling back to eSpeak.
+                tv_text.reset_neural_g2p()
+                with patch("huggingface_hub.hf_hub_download", side_effect=OSError("offline")):
+                    with self.assertRaisesRegex(RuntimeError, "Could not download or find cached default FrenchG2P"):
+                        tv_text.phonemize("Bonjour.")
+                self.assertEqual(tv_text.frontend(), "neural")
+
+                # 4. match_frontend() keeps neural on format-4 checkpoints, and export.metadata() records 'neural'.
+                tv_text.set_neural_g2p(ckpt_path)
+                tts = TinyVoca(small_config()).eval()
+                tts_ckpt = td / "tts.pt"
+                export_model(tts, tts_ckpt, 1, "ann-test")
+                saved = torch.load(tts_ckpt, map_location="cpu", weights_only=True)
+                self.assertEqual(saved["frontend"]["backend"], "neural")
+                self.assertEqual(infer.match_frontend(tts_ckpt), "neural")
+                self.assertEqual(tv_text.frontend(), "neural")
+                meta = tv_export.metadata(tts, tts_ckpt)
+                self.assertEqual(meta["frontend"], "neural")
+        finally:
+            tv_text.reset_neural_g2p()
+            tv_text.set_frontend(prev_frontend)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_micro_tn_v5_python_js_parity(self):
+        cases = [
+            ("Un débit de 200 m³/s et 40 m3/h.", "Un débit de deux cents mètres cubes par seconde et quarante mètres cubes par heure."),
+            ("Attendez 10s, 1,5s ou 1min30s.", "Attendez dix secondes, un virgule cinq seconde ou une minute trente secondes."),
+            ("Deux F-16s et B-52s des années 1980s.", "Deux F-seize s et B-cinquante-deux s des années mille neuf cent quatre-vingts s."),
+            ("Versez 1/2 L, 1/4 L, 3/4 L, 1/2 kg, 1/2 km, 1/2 h.", "Versez un demi-litre, un quart de litre, trois quarts de litre, un demi-kilogramme, un demi-kilomètre, une demi-heure."),
+            ("Relisez chap. III, cf. fig. 3, Valencia CF.", "Relisez chapitre trois, confère figure trois, Valencia CF."),
+            ("Près de St. Louis, Ste. Marie et Bd. Haussmann.", "Près de Saint Louis, Sainte Marie et Boulevard Haussmann."),
+            ("Prix : 20 USD, USD 5,50 et CHF 30 ou 10 CHF.", "Prix : vingt dollars, cinq virgule cinquante dollars et trente francs suisses ou dix francs suisses."),
+            ("Écrivez à dpo@entreprise.fr ou https://docs.projet.io/guide.", "Écrivez à DPO arobase entreprise point FR ou docs point projet point IO slash guide."),
+        ]
+        py_outs = [normalize_french_for_g2p(raw) for raw, _ in cases]
+        for (raw, expected), got in zip(cases, py_outs):
+            self.assertEqual(got, expected, raw)
+        js_code = (
+            'import { normalizeFrenchForG2P } from "./js/g2p_fr.js";\n'
+            f'const inputs = {json.dumps([raw for raw, _ in cases], ensure_ascii=False)};\n'
+            'console.log(JSON.stringify(inputs.map(normalizeFrenchForG2P)));\n'
+        )
+        res = subprocess.run(["node", "--input-type=module", "-e", js_code], cwd=ROOT, capture_output=True, text=True, check=True)
+        js_outs = json.loads(res.stdout)
+        for (raw, _), py_s, js_s in zip(cases, py_outs, js_outs):
+            self.assertEqual(js_s, py_s, f"JS/Python Micro-TN v5 mismatch for {raw!r}")
 
 
 if __name__ == "__main__":
