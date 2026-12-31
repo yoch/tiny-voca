@@ -719,6 +719,122 @@ class AlignmentTests(unittest.TestCase):
         d_fr = assemble(syms_fr, spans_fr, 110, sil_fr, HOP, RATE, SETTINGS, level_db=lvl_fr)
         self.assertEqual(int(d_fr[0]), 11)
 
+    def test_v12_audit_driven_fixes_breaths_tails_names_affricates_and_recovery(self):
+        from tiny_voca.align_lattice import (
+            _map_orth_to_pwords, detect_unexplained_divergences, resolve_pronunciation_lattice,
+        )
+
+        # 1. Pause-breath fix in assemble(): 30 frames of -42 dB inhale breath between a silent period
+        # pause and the next phone's wav2vec2 onset MUST go to '.', NOT stretch 'l' to 45 frames!
+        syms_b = ("<bos>", "a", ".", "l", "a", "<eos>")
+        # spans: 'a' @ 5, 'l' @ 50 (onset ~ 92), 'a' @ 58 (onset ~ 107)
+        spans_b = [(5, 5), (50, 50), (58, 58)]
+        frames_b = 130
+        sil_b = np.zeros(frames_b, dtype=bool)
+        sil_b[22:55] = True  # -80 dB pause
+        lvl_b = np.full(frames_b, -12.0)
+        lvl_b[22:55] = -80.0
+        lvl_b[55:92] = -42.0  # 37 frames of audible inhale breath (-42 dB < -30 dB breath_ceiling)!
+        d_b = assemble(syms_b, spans_b, frames_b, sil_b, HOP, RATE, SETTINGS, level_db=lvl_b)
+        self.assertGreaterEqual(int(d_b[2]), 65)   # '.' absorbs BOTH silence (33f) + breath (~37f)!
+        self.assertLessEqual(int(d_b[3]), 20)      # 'l' keeps normal ~15f duration (NOT 52f)!
+
+        # 2. Persistent-energy tail gate: rejects Camille's 0.044/0.035/0.036, passes decay control 0.044/0.027/0.001!
+        lim_t = {"max_weak_phone_fraction": 0.25, "min_token_probability": 0.5, "max_phone_frames": 55,
+                 "min_vowel_voiced": 0.5, "min_phones_per_second": 4.0, "max_phones_per_second": 30.0,
+                 "max_tail_rms_50ms": 0.045, "max_tail_rms_20ms": 0.025, "max_tail_rms_20ms_hard": 0.038,
+                 "max_tail_rms_10ms_hard": 0.020, "max_tail_rms_50ms_persistent": 0.025}
+        base_qc = {"weak_phone_fraction": 0.01, "token_probability_mean": 0.9, "max_phone_frames": 20,
+                   "vowel_voiced": 0.95, "phones_per_second": 12.0, "trailing_frames": 0}
+        self.assertIn("abrupt_truncation", gate({"unknown": [], "qc": {**base_qc, "tail_rms_50ms": 0.0446, "tail_rms_20ms": 0.0354, "tail_rms_10ms": 0.0364}}, lim_t))
+        self.assertEqual(gate({"unknown": [], "qc": {**base_qc, "tail_rms_50ms": 0.0444, "tail_rms_20ms": 0.0273, "tail_rms_10ms": 0.0012}}, lim_t), [])
+
+        class V12Rec:
+            blank = 0
+            vocabulary = {
+                "<pad>": 0, "a": 1, "v": 2, "ɛ": 3, "k": 4, "e": 5, "d": 6, "o": 7, "s": 8, "z": 9,
+                "i": 10, "œ̃": 11, "m": 12, "l": 13, "ɔ̃": 14, "n": 15, "t": 16, "u": 17, "ʃ": 18,
+                "ʒ": 19, "ɔ": 20, "tʃ": 21, "dʒ": 22, "ʁ": 23, "ø": 24, "y": 25, "p": 26, "ɑ̃": 27,
+            }
+            def label(self, s): return self.vocabulary[s]
+
+        rec = V12Rec()
+
+        def make_lp(seq):
+            T = len(seq) * 3 + 4
+            lp = np.full((T, len(rec.vocabulary)), -10.0, dtype=np.float32)
+            lp[:, 0] = -0.05
+            for idx_p, ch in enumerate(seq):
+                lp[idx_p * 3 + 2, :] = -10.0; lp[idx_p * 3 + 2, rec.label(ch)] = -0.05
+            lp -= np.log(np.exp(lp).sum(axis=1, keepdims=True))
+            return lp
+
+        # 3. Mid-sentence proper name "avec Eidos Interactive" -> NEVER mislabels voiceless /s/ as French /z/ liaison!
+        syms_eid = ("<bos>", "a", "v", "ɛ", "k", "<sp>", "ɛ", "d", "o", "<sp>", "i", "n", "<eos>")
+        ph_eid = Phonemized(syms_eid, tuple(SYMBOL_TO_ID[s] for s in syms_eid), (0,) * len(syms_eid), ())
+        upd_eid, info_eid = resolve_pronunciation_lattice(ph_eid, "avec Eidos In", make_lp(["a", "v", "ɛ", "k", "ɛ", "d", "o", "s", "i", "n"]), rec)
+        self.assertEqual(upd_eid.symbols, syms_eid)  # NO bogus /z/ edit on proper name Eidos!
+        self.assertEqual(info_eid["acoustic_edits"], [])
+
+        # 3b. Sentence-initial Latin/Greek -us name ("Bacchus arrive") -> NEVER mislabels /s/ as French /z/ liaison!
+        syms_bac = ("<bos>", "b", "a", "k", "y", "<sp>", "a", "ʁ", "i", "v", "<eos>")
+        ph_bac = Phonemized(syms_bac, tuple(SYMBOL_TO_ID[s] for s in syms_bac), (0,) * len(syms_bac), ())
+        class V12BacRec(V12Rec):
+            vocabulary = {**V12Rec.vocabulary, "b": 28}
+        rec_b = V12BacRec()
+        lp_bac = np.full((34, len(rec_b.vocabulary)), -10.0, dtype=np.float32)
+        lp_bac[:, 0] = -0.05
+        for idx_p, ch in enumerate(["b", "a", "k", "y", "s", "a", "ʁ", "i", "v"]):
+            lp_bac[idx_p * 3 + 2, :] = -10.0; lp_bac[idx_p * 3 + 2, rec_b.label(ch)] = -0.05
+        lp_bac -= np.log(np.exp(lp_bac).sum(axis=1, keepdims=True))
+        upd_bac, info_bac = resolve_pronunciation_lattice(ph_bac, "Bacchus arrive", lp_bac, rec_b)
+        self.assertEqual(upd_bac.symbols, syms_bac)
+        self.assertEqual(info_bac["acoustic_edits"], [])
+
+        # 4. "un SMS" (consonant-initial ALL-CAPS acronym) -> clean hiatus ACCEPTED without /n/!
+        syms_sms = ("<bos>", "œ̃", "<sp>", "ɛ", "s", "ɛ", "m", "ɛ", "s", "<eos>")
+        ph_sms = Phonemized(syms_sms, tuple(SYMBOL_TO_ID[s] for s in syms_sms), (0,) * len(syms_sms), ())
+        upd_sms, info_sms = resolve_pronunciation_lattice(ph_sms, "un SMS", make_lp(["œ̃", "ɛ", "s", "ɛ", "m", "ɛ", "s"]), rec)
+        self.assertEqual(info_sms["reject_reasons"], [])
+        self.assertEqual(upd_sms.symbols, syms_sms)
+
+        # 5. Pronominal non-obligatory ("l'un a", "les leurs ont") -> clean hiatus ACCEPTED!
+        syms_lun = ("<bos>", "l", "œ̃", "<sp>", "a", "<eos>")
+        ph_lun = Phonemized(syms_lun, tuple(SYMBOL_TO_ID[s] for s in syms_lun), (0,) * len(syms_lun), ())
+        _, info_lun = resolve_pronunciation_lattice(ph_lun, "l'un a", make_lp(["l", "œ̃", "a"]), rec)
+        self.assertEqual(info_lun["reject_reasons"], [])
+
+        syms_ll = ("<bos>", "l", "e", "<sp>", "l", "ø", "ʁ", "<sp>", "ɔ̃", "<eos>")
+        ph_ll = Phonemized(syms_ll, tuple(SYMBOL_TO_ID[s] for s in syms_ll), (0,) * len(syms_ll), ())
+        _, info_ll = resolve_pronunciation_lattice(ph_ll, "les leurs ont", make_lp(["l", "e", "l", "ø", "ʁ", "ɔ̃"]), rec)
+        self.assertEqual(info_ll["reject_reasons"], [])
+
+        # 6. Compound number "trente-deux euros" missing /z/ -> REJECTED as missing_obligatory_liaison!
+        syms_32 = ("<bos>", "t", "ʁ", "ɑ̃", "t", "d", "ø", "<sp>", "ø", "ʁ", "o", "<eos>")
+        ph_32 = Phonemized(syms_32, tuple(SYMBOL_TO_ID[s] for s in syms_32), (0,) * len(syms_32), ())
+        _, info_32 = resolve_pronunciation_lattice(ph_32, "trente-deux euros", make_lp(["t", "ʁ", "ɑ̃", "t", "d", "ø", "ø", "ʁ", "o"]), rec)
+        self.assertIn("missing_obligatory_liaison", info_32["reject_reasons"])
+
+        # 7. Fused "tout le monde" (/tulmɔ̃d/) -> maps cleanly via _PHRASE_MERGES!
+        syms_tlm = ("<bos>", "t", "u", "l", "m", "ɔ̃", "d", "<sp>", "a", "<eos>")
+        mapped_tlm, ok_tlm = _map_orth_to_pwords("tout le monde a", syms_tlm, [(1, 7), (8, 9)])
+        self.assertTrue(ok_tlm)
+        self.assertEqual(mapped_tlm, ["tout-le-monde", "a"])
+
+        # 8. Affricate "tchèque" (t ʃ ɛ k) when wav2vec2 emits unified "tʃ" token -> ZERO false unsupported_phone!
+        syms_tch = ("<bos>", "t", "ʃ", "ɛ", "k", "<eos>")
+        lp_tch = make_lp(["tʃ", "ɛ", "k"])
+        sp_tch = token_spans(lp_tch, [rec.label(s) for s in ("t", "ʃ", "ɛ", "k")], 0)
+        res_tch = detect_unexplained_divergences(syms_tch, lp_tch, rec, spans=sp_tch)
+        self.assertNotIn("unsupported_phone", res_tch["reject_reasons"])
+
+        # 9. Pre-consonant variable coda: "les six qui" with spoken /sis/ -> recovers ("s","i","s") cleanly!
+        syms_6k = ("<bos>", "l", "e", "<sp>", "s", "i", "<sp>", "k", "i", "<eos>")
+        ph_6k = Phonemized(syms_6k, tuple(SYMBOL_TO_ID[s] for s in syms_6k), (0,) * len(syms_6k), ())
+        upd_6k, info_6k = resolve_pronunciation_lattice(ph_6k, "les six qui", make_lp(["l", "e", "s", "i", "s", "k", "i"]), rec)
+        self.assertEqual(info_6k["reject_reasons"], [])
+        self.assertEqual(upd_6k.symbols, ("<bos>", "l", "e", "<sp>", "s", "i", "s", "<sp>", "k", "i", "<eos>"))
+
     def test_v11_legacy_pruner_restores_nasal_vowel_on_denasalized_n(self):
         class NRec:
             blank = 0

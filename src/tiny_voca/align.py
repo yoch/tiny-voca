@@ -41,7 +41,7 @@ ALIGNER_MODEL = "facebook/wav2vec2-lv-60-espeak-cv-ft"
 ALIGNER_RATE = 16000
 ALIGNER_STRIDE = 320          # samples at 16 kHz: 20 ms
 ALIGNER_CENTER = 200          # a frame's centre: 12.5 ms after its start
-ALIGNMENT_VERSION = 5
+ALIGNMENT_VERSION = 6
 PAUSING = (",", ".", "?", "!", ";", ":", "—", "…")
 # Every inventory phone is a label of the recogniser (checked when it loads);
 # only the unknown-phone token needs a stand-in.
@@ -360,12 +360,23 @@ def assemble(symbols, spans, frames, silent, hop, sample_rate, settings, level_d
     for k in range(count):
         token[bounds[k]:bounds[k + 1]] = phones[k]
     breath_ceiling = float(np.percentile(level_db, 95)) - 18.0 if level_db is not None else None
+    inhale_ceiling = float(np.percentile(level_db, 95)) - 22.0 if level_db is not None else None
     # Leading/trailing silence -> BOS / EOS (bridges quiet breaths, never swallows loud speech).
     lead = _edge_silent_length(
         silent[:keep[0]], settings.min_pause_frames, from_end=False,
         level_db=level_db[:keep[0]] if level_db is not None else None,
         breath_ceiling_db=breath_ceiling,
     )
+    # v1.2: Extend leading BOS across contiguous quiet inhale breath (< p95 - 22 dB) up to
+    # first phone's wav2vec2 onset (protecting stop closures and weak fricatives).
+    if lead and level_db is not None and inhale_ceiling is not None:
+        stride = ALIGNER_STRIDE / ALIGNER_RATE
+        first_em = float(spans[0][0]) * stride
+        seconds = np.arange(frames) * hop / sample_rate
+        first_onset = min(int(np.searchsorted(seconds, first_em + settings.onset_offset_seconds, side="left")), int(keep[0]))
+        bos_cap = max(lead, first_onset - (4 if symbols[phones[0]] in _STOP_PHONES else 0))
+        if bos_cap > lead and bool(np.all((level_db[lead:bos_cap] < inhale_ceiling) | silent[lead:bos_cap])):
+            lead = bos_cap
     if lead:
         token[:lead] = 0
     trail = _edge_silent_length(
@@ -396,6 +407,17 @@ def assemble(symbols, spans, frames, silent, hop, sample_rate, settings, level_d
             continue
         p_start = keep[k] + 1 + span[0]
         p_end = keep[k] + 1 + span[1]
+        # v1.2: Extend interior pause across contiguous quiet inhale breath frames (< p95 - 22 dB)
+        # up to the next phone's wav2vec2 onset (starts[k + 1]), leaving 4 frames for stop closures!
+        # Fixes the 3,027 v1.1 clips where 200-530ms of -38..-46dB inhale breath leaked into `right`.
+        if level_db is not None and inhale_ceiling is not None:
+            target_end = int(starts[k + 1]) - (4 if symbols[right] in _STOP_PHONES else 0)
+            target_end = min(target_end, int(keep[k + 1]))
+            if target_end > p_end:
+                ext = p_end
+                while ext < target_end and (silent[ext] or level_db[ext] < inhale_ceiling):
+                    ext += 1
+                p_end = ext
         token[keep[k] + 1:p_start] = left
         token[p_start:p_end] = carrier
         token[p_end:keep[k + 1]] = right

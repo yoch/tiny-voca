@@ -34,7 +34,7 @@ import numpy as np
 
 from .text import PHONE_SET, SP, SYMBOL_TO_ID, UNK, VOWEL_SET, Phonemized
 
-LATTICE_RULES_VERSION = "v1.1-lattice-6"
+LATTICE_RULES_VERSION = "v1.2-lattice-1"
 
 VOWEL_OR_GLIDE = (VOWEL_SET | frozenset(("j", "w", "ɥ"))) & frozenset(SYMBOL_TO_ID)
 _NASAL_VOWELS = frozenset(("ɑ̃", "ɛ̃", "ɔ̃", "œ̃"))
@@ -186,6 +186,32 @@ EXPLICIT_LEXICAL_VARIANTS: dict[str, tuple[tuple[str, ...], ...]] = {
     "rang": (("ʁ", "ɑ̃"), ("ʁ", "ɑ̃", "k")),
 }
 
+# Closed lexical coda variants allowed BEFORE consonants (non-obligatory, requires full tau
+# + posterior to depart from G2P). Covers e.g. "sur les six qui", "28,6 km", "plateaux distincts".
+PRE_CONSONANT_CODA_VARIANTS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "six": (("s", "i"), ("s", "i", "s")),
+    "dix": (("d", "i"), ("d", "i", "s")),
+    "plus": (("p", "l", "y"), ("p", "l", "y", "s")),
+    "tous": (("t", "u"), ("t", "u", "s")),
+    "distinct": (("d", "i", "s", "t", "ɛ̃"), ("d", "i", "s", "t", "ɛ̃", "k"), ("d", "i", "s", "t", "ɛ̃", "k", "t")),
+    "distincts": (("d", "i", "s", "t", "ɛ̃"), ("d", "i", "s", "t", "ɛ̃", "k"), ("d", "i", "s", "t", "ɛ̃", "k", "t")),
+}
+
+# Exact multi-word phrases that FrenchG2P may fuse into a single phone-word (many-to-one mapping).
+_PHRASE_MERGES: dict[tuple[str, ...], str] = {
+    ("tout", "le", "monde"): "tout-le-monde",
+}
+
+# Prepositions/determiners before which "nous"/"vous"/"leurs"/"deux"/"trois"/"six"/"dix" act as
+# non-obligatory pronominal forms (e.g. "chacun de nous a", "comme nous à", "les leurs ont",
+# "tous les trois ont", "toutes les deux ont").
+_PRONOMINAL_PREV_NOUS_VOUS = frozenset({
+    "de", "comme", "chez", "pour", "avec", "sans", "entre", "vers",
+    "devant", "après", "avant", "contre", "sur", "sous", "par",
+})
+_PRONOMINAL_PREV_LEURS = frozenset({"les", "des", "aux"})
+_PRONOMINAL_PREV_NUM = frozenset({"les", "tous", "toutes", "ces", "mes", "tes", "ses", "nos", "vos", "leurs"})
+
 NEVER_LIAISON_WORDS = frozenset({"et"})
 
 
@@ -196,11 +222,11 @@ def _validate_rule_inventories() -> None:
             for p in seq:
                 if p not in SYMBOL_TO_ID:
                     raise ValueError(f"ATOMIC_N_LIAISON_PAIRS[{w!r}] contains unsupported phone {p!r}")
-    for w, seqs in EXPLICIT_LEXICAL_VARIANTS.items():
+    for w, seqs in (*EXPLICIT_LEXICAL_VARIANTS.items(), *PRE_CONSONANT_CODA_VARIANTS.items()):
         for seq in seqs:
             for p in seq:
                 if p not in SYMBOL_TO_ID:
-                    raise ValueError(f"EXPLICIT_LEXICAL_VARIANTS[{w!r}] contains unsupported phone {p!r}")
+                    raise ValueError(f"EXPLICIT/PRE_CONSONANT[{w!r}] contains unsupported phone {p!r}")
 
 
 _validate_rule_inventories()
@@ -235,6 +261,13 @@ def rules_fingerprint() -> str:
         "spelled_onset": {k: sorted(v) for k, v in sorted(_SPELLED_LETTER_ONSET.items())},
         "atomic_n": {k: [list(v[0]), [list(x) for x in v[1]]] for k, v in sorted(ATOMIC_N_LIAISON_PAIRS.items())},
         "explicit": {k: [list(x) for x in v] for k, v in sorted(EXPLICIT_LEXICAL_VARIANTS.items())},
+        "pre_consonant": {k: [list(x) for x in v] for k, v in sorted(PRE_CONSONANT_CODA_VARIANTS.items())},
+        "phrase_merges": {",".join(k): v for k, v in sorted(_PHRASE_MERGES.items())},
+        "pronominal_prev": {
+            "nous_vous": sorted(_PRONOMINAL_PREV_NOUS_VOUS),
+            "leurs": sorted(_PRONOMINAL_PREV_LEURS),
+            "num": sorted(_PRONOMINAL_PREV_NUM),
+        },
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
 
@@ -427,13 +460,12 @@ def _word_decompositions(word: str) -> list[list[str]]:
     return out
 
 
-def _map_orth_to_pwords(norm_text: str, symbols: tuple[str, ...],
-                        pwords: list[tuple[int, int]]) -> tuple[list[str | None], bool]:
-    """Monotonic per-word DP mapping normalized orthographic words to phone-words.
+def _map_orth_to_pwords_cased(norm_text: str, symbols: tuple[str, ...],
+                              pwords: list[tuple[int, int]]) -> tuple[list[str | None], bool]:
+    """Monotonic per-word DP preserving original token case (for acronyms & proper names).
 
-    Preserves raw case during onset plausibility checks (so ALL-CAPS ``RER``/``RATP``
-    match spelled letter names), returns lowercased mapped words, enforces STRICT zero
-    onset mismatches, and fails closed on equal-cost ties.
+    Also supports curated multi-word G2P fusions in ``_PHRASE_MERGES`` (e.g. ``tout le monde``
+    -> ``/tulmɔ̃d/``) while keeping strict zero onset mismatches and failing closed on ties.
     """
     raw_orth = _ORTH_WORD_RE.findall(norm_text or "")
     pword_phones = [symbols[a:b] for a, b in pwords]
@@ -441,15 +473,23 @@ def _map_orth_to_pwords(norm_text: str, symbols: tuple[str, ...],
     if W == 0 or P == 0:
         return [None] * P, (W == 0 and P == 0)
 
-    # dp[i][j] = (best_len_err, is_tied, prev_j, chosen_pieces)
+    low_orth = [w.lower() for w in raw_orth]
+    # dp[i][j] = (best_len_err, is_tied, prev_i, prev_j, chosen_pieces)
     INF = 10**9
     dp_cost = [[INF] * (P + 1) for _ in range(W + 1)]
     dp_tied = [[False] * (P + 1) for _ in range(W + 1)]
-    dp_back: list[list[tuple[int, list[str]] | None]] = [[None] * (P + 1) for _ in range(W + 1)]
+    dp_back: list[list[tuple[int, int, list[str]] | None]] = [[None] * (P + 1) for _ in range(W + 1)]
     dp_cost[0][0] = 0
 
     for i in range(W):
         decomps = _word_decompositions(raw_orth[i])
+        # Check curated many-to-one phrase merges starting at i (e.g. "tout le monde" -> 1 pword)
+        phrase_steps: list[tuple[int, list[str]]] = []
+        for phrase_key, merged_label in _PHRASE_MERGES.items():
+            plen = len(phrase_key)
+            if i + plen <= W and tuple(low_orth[i:i + plen]) == phrase_key:
+                phrase_steps.append((plen, [merged_label]))
+
         for j in range(P + 1):
             base_cost = dp_cost[i][j]
             if base_cost >= INF:
@@ -469,26 +509,49 @@ def _map_orth_to_pwords(norm_text: str, symbols: tuple[str, ...],
                 if cand_cost < dp_cost[i + 1][nj]:
                     dp_cost[i + 1][nj] = cand_cost
                     dp_tied[i + 1][nj] = dp_tied[i][j]
-                    dp_back[i + 1][nj] = (j, pieces)
+                    dp_back[i + 1][nj] = (i, j, pieces)
                 elif cand_cost == dp_cost[i + 1][nj]:
                     dp_tied[i + 1][nj] = True
+            for plen, m_pieces in phrase_steps:
+                if j + 1 > P:
+                    continue
+                if not _onset_plausible(raw_orth[i], pword_phones[j]):
+                    continue
+                step_err = abs(len(pword_phones[j]) - max(1, round(0.65 * sum(len(x) for x in raw_orth[i:i + plen]))))
+                cand_cost = base_cost + step_err
+                ni, nj = i + plen, j + 1
+                if cand_cost < dp_cost[ni][nj]:
+                    dp_cost[ni][nj] = cand_cost
+                    dp_tied[ni][nj] = dp_tied[i][j]
+                    dp_back[ni][nj] = (i, j, m_pieces)
+                elif cand_cost == dp_cost[ni][nj]:
+                    dp_tied[ni][nj] = True
 
     if dp_cost[W][P] >= INF or dp_tied[W][P]:
         return [None] * P, False
 
     mapped: list[str] = []
-    cur_j = P
-    for i in range(W, 0, -1):
-        prev = dp_back[i][cur_j]
+    cur_i, cur_j = W, P
+    while cur_i > 0:
+        prev = dp_back[cur_i][cur_j]
         if prev is None:
             return [None] * P, False
-        prev_j, pieces = prev
-        mapped.extend(p.lower() for p in reversed(pieces))
-        cur_j = prev_j
+        prev_i, prev_j, pieces = prev
+        mapped.extend(reversed(pieces))
+        cur_i, cur_j = prev_i, prev_j
     mapped.reverse()
     if len(mapped) != P:
         return [None] * P, False
     return mapped, True
+
+
+def _map_orth_to_pwords(norm_text: str, symbols: tuple[str, ...],
+                        pwords: list[tuple[int, int]]) -> tuple[list[str | None], bool]:
+    """Lowercased wrapper around ``_map_orth_to_pwords_cased``."""
+    raw_mapped, ok = _map_orth_to_pwords_cased(norm_text, symbols, pwords)
+    if not ok:
+        return [None] * len(pwords), False
+    return [w.lower() if w is not None else None for w in raw_mapped], True
 
 
 def _strip_elision_prefix(orth: str) -> str:
@@ -496,13 +559,15 @@ def _strip_elision_prefix(orth: str) -> str:
     return m.group(1) if m else orth
 
 
-def _classify_right_disjunction(right_orth: str | None) -> tuple[bool, bool]:
+def _classify_right_disjunction(right_orth: str | None, right_raw: str | None = None) -> tuple[bool, bool]:
     """Return ``(is_disjunctive, forbids_liaison)`` purely from explicit French rules/lexicons.
 
     Handles hyphenated compounds (``haut-lieu`` -> ``haut``), regular plurals (``hurlements``
     -> ``hurlement``, ``hobbies`` -> ``hobby``), ``y+vowel`` semi-vowel onsets (``Yankees``,
-    ``yaourt``, ``yacht``, ``yoga``, excluding ``yeux``), and ``w-`` loanwords (``wagons``,
-    ``weekend``, while ``ouest`` starts with ``o`` and keeps liaison).
+    ``yaourt``, ``yacht``, ``yoga``, excluding ``yeux``), ``w-`` loanwords (``wagons``,
+    ``weekend``, while ``ouest`` starts with ``o`` and keeps liaison), and consonant-initial
+    ALL-CAPS spelled acronyms (``un SMS``, ``un RER``, ``un HLM``, ``un SSD`` -> non-obligatory
+    ``(True, False)`` while vowel-initial acronyms like ``un OGM`` stay obligatory).
     NEVER guesses h-aspiré from whether G2P happened to omit a liaison!
     """
     if not right_orth:
@@ -523,6 +588,11 @@ def _classify_right_disjunction(right_orth: str | None) -> tuple[bool, bool]:
         return True, True
     if head.startswith("w"):
         return True, True
+    # Consonant-initial ALL-CAPS spelled acronyms (SMS, SNCF, RER, HLM, SSD, LLM, RGPD...):
+    # French does NOT require liaison ("un SMS" -> /œ̃ ɛsɛmɛs/ is standard!).
+    if right_raw and len(right_raw) >= 2 and right_raw.isupper() and right_raw[0].isalpha():
+        if right_raw[0].lower() not in _ORTH_VOWELS:
+            return True, False
     return False, False
 
 
@@ -535,7 +605,8 @@ def build_pronunciation_slots(
     symbols = phonemized.symbols
     stress = phonemized.stress
     pwords = _extract_phone_words(symbols)
-    orth_map, mapping_ok = _map_orth_to_pwords(norm_text or "", symbols, pwords)
+    raw_orth_map, mapping_ok = _map_orth_to_pwords_cased(norm_text or "", symbols, pwords)
+    orth_map = [w.lower() if w is not None else None for w in raw_orth_map]
     mapping_issues: list[dict] = []
 
     slots: list[Slot] = []
@@ -543,6 +614,7 @@ def build_pronunciation_slots(
         base_phones = symbols[w_start:w_end]
         base_stress = stress[w_start:w_end]
         orth_full = orth_map[wi]
+        raw_full = raw_orth_map[wi]
 
         at_liaison_boundary = (
             w_end + 1 < len(symbols)
@@ -550,7 +622,32 @@ def build_pronunciation_slots(
             and symbols[w_end + 1] in VOWEL_OR_GLIDE
         )
 
+        # Pre-consonant / utterance-final closed variable-coda table (v1.2):
+        # e.g. "sur les six qui" (/si/ vs /sis/), "28,6 km", "plateaux distincts".
         if not at_liaison_boundary:
+            if orth_full is not None:
+                pre_orth = _strip_elision_prefix(orth_full)
+                if pre_orth in PRE_CONSONANT_CODA_VARIANTS and base_phones in PRE_CONSONANT_CODA_VARIANTS[pre_orth]:
+                    all_seqs = PRE_CONSONANT_CODA_VARIANTS[pre_orth]
+                    min_len = min(len(s) for s in all_seqs)
+                    cands: list[Variant] = []
+                    seen_p: set[tuple[str, ...]] = set()
+                    g2p_has = len(base_phones) > min_len
+                    g2p_c = base_phones[-1] if g2p_has else all_seqs[-1][-1]
+                    cands.append(Variant(base_phones, base_stress, "g2p", g2p_has, g2p_c))
+                    seen_p.add(base_phones)
+                    for alt_ph in all_seqs:
+                        if alt_ph in seen_p:
+                            continue
+                        seen_p.add(alt_ph)
+                        hl = len(alt_ph) > min_len
+                        cands.append(Variant(
+                            alt_ph, _transfer_stress(base_phones, base_stress, alt_ph),
+                            "liaison_present" if hl else "liaison_absent", hl,
+                            alt_ph[-1] if hl else g2p_c,
+                        ))
+                    slots.append(Slot(wi, orth_full, w_start, w_end, tuple(cands), g2p_index=0, is_obligatory=False))
+                    continue
             g2p_var = Variant(phones=base_phones, stress=base_stress, kind="g2p", has_liaison=False)
             slots.append(Slot(wi, orth_full or "", w_start, w_end, (g2p_var,), g2p_index=0))
             continue
@@ -562,21 +659,43 @@ def build_pronunciation_slots(
             continue
 
         orth = _strip_elision_prefix(orth_full)
+        prev_orth = orth_map[wi - 1] if wi > 0 else None
         right_orth = orth_map[wi + 1] if wi + 1 < len(orth_map) else None
-        right_phones = symbols[pwords[wi + 1][0]:pwords[wi + 1][1]] if wi + 1 < len(pwords) else ()
+        right_raw = raw_orth_map[wi + 1] if wi + 1 < len(raw_orth_map) else None
+        is_sentence_start = (wi == 0) or any(sym in (".", "!", "?", "…") for sym in symbols[pwords[wi - 1][1]:w_start])
+        # Mid-sentence capitalized proper name (e.g. "Eidos", "Niklas", "Bigras", "Bacchus", "Senlis", "Long Island"):
+        # NEVER run productive French liaison insertion on proper names (5/5 audited -s names were voiceless /s/, not /z/!).
+        raw_stem = _strip_elision_prefix(raw_full) if raw_full else ""
+        is_mid_proper_name = (
+            not is_sentence_start
+            and bool(raw_stem)
+            and raw_stem[0].isupper()
+            and not raw_stem.isupper()
+        )
 
         if orth in NEVER_LIAISON_WORDS or len(base_phones) == 0:
             g2p_var = Variant(phones=base_phones, stress=base_stress, kind="g2p", has_liaison=False)
             slots.append(Slot(wi, orth_full, w_start, w_end, (g2p_var,), g2p_index=0))
             continue
 
-        # Compute right-context disjunction, date exemption, and obligation BEFORE any lexical lookup
-        # so obligation NEVER depends on what G2P emitted or whether isolated G2P succeeded!
+        # Compute right-context disjunction, date exemption, pronominal exemption, compound number
+        # tail, and obligation BEFORE any lexical lookup!
         right_stem = _strip_elision_prefix(right_orth.lower()) if right_orth else ""
-        disj, forbids_l = _classify_right_disjunction(right_orth)
-        is_date_six_dix = (orth in ("six", "dix") and right_stem in _VOWEL_MONTHS_FR)
-        req_oblig_c = OBLIGATORY_LIAISON_CONSONANT.get(orth, "")
-        is_oblig = bool(req_oblig_c) and not disj and not is_date_six_dix
+        disj, forbids_l = _classify_right_disjunction(right_orth, right_raw=right_raw)
+        # Support compound numbers ("trente-deux euros", "vingt-six ans", "quatre-vingt-un ans")!
+        hyph_tail = orth.split("-")[-1] if "-" in orth else ""
+        oblig_key = orth
+        if orth not in OBLIGATORY_LIAISON_CONSONANT and hyph_tail in ("un", "deux", "trois", "six", "dix"):
+            oblig_key = hyph_tail
+        is_date_six_dix = (oblig_key in ("six", "dix") and right_stem in _VOWEL_MONTHS_FR)
+        is_pronominal_optional = (
+            (orth == "un" and orth_full in ("l'un", "l’un"))
+            or (orth == "leurs" and prev_orth in _PRONOMINAL_PREV_LEURS)
+            or (orth in ("nous", "vous") and prev_orth in _PRONOMINAL_PREV_NOUS_VOUS)
+            or (oblig_key in ("deux", "trois", "six", "dix") and prev_orth in _PRONOMINAL_PREV_NUM)
+        )
+        req_oblig_c = OBLIGATORY_LIAISON_CONSONANT.get(oblig_key, "")
+        is_oblig = bool(req_oblig_c) and not disj and not is_date_six_dix and not is_pronominal_optional and not is_mid_proper_name
         slot_forbids_liaison = forbids_l and (bool(req_oblig_c) or orth in ("huit",))
 
         # Determine candidate realizations & baseline has_liaison metadata.
@@ -592,18 +711,13 @@ def build_pronunciation_slots(
             st = base_stress if phones == base_phones else _transfer_stress(base_phones, base_stress, phones)
             candidates.append(Variant(phones=phones, stress=st, kind=kind, has_liaison=has_l, consonant=cons))
 
-        # 1. Explicit variable-coda / liaison lexemes (tous, plus, six, dix, huit, neuf, fait, premier, ...)
-        if orth in EXPLICIT_LEXICAL_VARIANTS:
+        # 1. Explicit variable-coda / liaison lexemes (skip mid-sentence capitalized proper names like "Long Island"!)
+        if orth in EXPLICIT_LEXICAL_VARIANTS and not is_mid_proper_name:
             all_seqs = EXPLICIT_LEXICAL_VARIANTS[orth]
             min_len = min(len(s) for s in all_seqs)
             g2p_has_liaison = len(base_phones) > min_len
             g2p_cons = base_phones[-1] if g2p_has_liaison else (all_seqs[-1][-1] if len(all_seqs[-1]) > min_len else "")
             _add_var(base_phones, "g2p", g2p_has_liaison, g2p_cons)
-            # Only add alternatives if baseline matches the known lexeme table (avoids corrupting elided forms).
-            # Before a disjunctive word:
-            #   - If baseline has NO coda (g2p_has_liaison=False), NEVER offer liaison insertions (six héros -> si).
-            #   - If baseline ALREADY has a coda (e.g. "plus ou moins" /plyz/ vs /plys/), KEEP same-presence
-            #     voicing alternatives so Stage 2 resolves /s/ vs /z/ cleanly instead of locking in wrong voicing!
             if base_phones in all_seqs:
                 for alt_ph in all_seqs:
                     if alt_ph == base_phones:
@@ -616,8 +730,9 @@ def build_pronunciation_slots(
                     _add_var(alt_ph, kind, has_l, cons)
 
         # 2. Exact whole-word atomic n-liaison pairs (bon, moyen, ancien, un, mon, ton, son, on, en, bien, ...)
-        elif orth in ATOMIC_N_LIAISON_PAIRS:
-            abs_ph, pres_list = ATOMIC_N_LIAISON_PAIRS[orth]
+        elif (orth in ATOMIC_N_LIAISON_PAIRS or hyph_tail == "un") and not is_mid_proper_name:
+            n_key = orth if orth in ATOMIC_N_LIAISON_PAIRS else "un"
+            abs_ph, pres_list = ATOMIC_N_LIAISON_PAIRS[n_key]
             # Support Parisian œ̃ <-> ɛ̃ merger on un/aucun/commun so e.g. /okɛ̃/ never bypasses obligation!
             abs_variants = [abs_ph]
             pres_variants = list(pres_list)
@@ -678,7 +793,7 @@ def build_pronunciation_slots(
         else:
             latent_c = None
             allow_productive_insert = True
-            if orth.endswith(("s", "x", "z")):
+            if orth.endswith(("s", "x", "z")) and not orth.endswith("us"):
                 latent_c = "z"
             elif orth.endswith(("t", "d")):
                 latent_c = "t"
@@ -729,7 +844,7 @@ def build_pronunciation_slots(
                             _add_var(absent_ph, "liaison_absent", False, latent_c)
                         else:
                             _add_var(base_phones, "g2p", False, "")
-                elif allow_productive_insert or is_oblig:
+                elif (allow_productive_insert and not is_mid_proper_name) or is_oblig:
                     _add_var(base_phones, "g2p", False, latent_c)
                     if not disj and PHONE_TO_CLASS.get(base_phones[-1]) != PHONE_TO_CLASS.get(latent_c):
                         _add_var(base_phones + (latent_c,), "liaison_present", True, latent_c)
@@ -1001,6 +1116,19 @@ def resolve_pronunciation_lattice(
                     final_chosen[s_idx] = slot.g2p_index
                     info["sites"].append(site_rec)
                     continue
+            elif win_v != slot.g2p_index and slot.g2p_index in same_presence:
+                # Pure vowel-tint edit (e.g. premier/dernier ɛʁ -> eʁ): require >= tau_voicing
+                # unpooled margin over g2p_var before modifying the vowel (otherwise keep g2p_var!).
+                g2p_local = group_variants.index(slot.g2p_index)
+                u_g2p, _ = lattice_viterbi(lp_raw, single_slots, recognizer,
+                                           forbidden={s_idx: {k for k in range(len(group_variants)) if k != g2p_local}})
+                vowel_margin = float(u_best - u_g2p) if math.isfinite(u_g2p) else math.inf
+                site_rec["vowel_margin"] = round(vowel_margin, 2) if math.isfinite(vowel_margin) else 999.0
+                if vowel_margin < tau_voicing:
+                    win_v = slot.g2p_index
+                    winner = slot.variants[win_v]
+                    final_chosen[s_idx] = win_v
+                    site_rec["winner"] = list(winner.phones)
 
         # Reject a forbidden liaison before h-aspiré / disjunctive noun if audio actually spoke it
         # (e.g. "six héros" with G2P /siz/ AND spoken /siz eʁo/).
@@ -1014,7 +1142,9 @@ def resolve_pronunciation_lattice(
         # Verify obligatory liaison carries the REQUIRED French liaison consonant
         # (e.g. "six amis" pronounced /sis ami/ with coda /s/ is NOT a valid /z/ liaison!).
         if slot.is_obligatory and winner.has_liaison:
-            req_c = OBLIGATORY_LIAISON_CONSONANT.get(_strip_elision_prefix(slot.orth.lower()), "")
+            s_orth = _strip_elision_prefix(slot.orth.lower())
+            s_tail = s_orth.split("-")[-1] if "-" in s_orth else ""
+            req_c = OBLIGATORY_LIAISON_CONSONANT.get(s_orth) or OBLIGATORY_LIAISON_CONSONANT.get(s_tail, "")
             if req_c and winner.phones and winner.phones[-1] != req_c:
                 site_rec["outcome"] = "wrong_obligatory_consonant"
                 reject_set.add("missing_obligatory_liaison")
@@ -1355,13 +1485,31 @@ def detect_unexplained_divergences(
 
     # 2. Local deletion check strictly for true obstruents/nasals with near-zero posterior.
     # Vowels, glides (j/w), liquids (l/ʁ), and schwa (ə) are exempt (wav2vec2 symbol noise).
+    # v1.2: Credit unified wav2vec2 affricate tokens ("tʃ", "dʒ") when our 2-token French
+    # inventory encodes the exact affricate pair ("t","ʃ") or ("d","ʒ") — rescues ~100 clean
+    # clips ("tchèque", "John", "jazz", "adjoint", "match").
     if spans is not None and len(spans) == L:
         from .align import ctc_alignment_score
+        vocab = getattr(recognizer, "vocabulary", None) or {}
+        lp_raw_arr = np.asarray(log_probs, dtype=np.float64)
+        affr_tsh = [int(tid) for tok, tid in vocab.items() if tok.startswith("tʃ")]
+        affr_dzh = [int(tid) for tok, tid in vocab.items() if tok.startswith("dʒ")]
         for k, ((a, b), ph) in enumerate(zip(spans, phones)):
             if ph not in _TRUE_OBSTRUENTS_AND_NASALS:
                 continue
             p_tok = float(np.exp(lp_pool[a:b + 1, labels[k]]).mean())
             if p_tok < max_obstruent_prob and L >= 3:
+                # Check unified affricate token evidence right around [a-1..b+1]
+                affr_ids = None
+                if (ph == "ʃ" and k > 0 and phones[k - 1] == "t") or (ph == "t" and k + 1 < L and phones[k + 1] == "ʃ"):
+                    affr_ids = affr_tsh
+                elif (ph == "ʒ" and k > 0 and phones[k - 1] == "d") or (ph == "d" and k + 1 < L and phones[k + 1] == "ʒ"):
+                    affr_ids = affr_dzh
+                if affr_ids:
+                    w0, w1 = max(0, a - 2), min(T, b + 3)
+                    affr_p = float(np.exp(np.logaddexp.reduce(lp_raw_arr[w0:w1, affr_ids], axis=1)).max())
+                    if affr_p >= 0.10:
+                        continue
                 try:
                     s_del = ctc_alignment_score(lp_pool, labels[:k] + labels[k + 1:], blank)
                 except ValueError:

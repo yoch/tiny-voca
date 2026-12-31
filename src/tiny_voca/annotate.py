@@ -165,7 +165,14 @@ def gate(row, limits):
         abrupt_hard = (max_t20_hard is not None
                        and qc.get("tail_rms_20ms", 0.0) > max_t20_hard
                        and qc.get("tail_rms_10ms", qc.get("tail_rms_20ms", 0.0)) > max_t10_hard)
-        if abrupt_dual or abrupt_hard:
+        # v1.2 persistent-energy tail screen (7/7 clipped vs 3/3 clean verified by ear!):
+        # catches non-decaying cuts like Camille's 0.035/0.036 sitting just below 0.045/0.038.
+        max_t50_pers = limits.get("max_tail_rms_50ms_persistent")
+        abrupt_pers = (max_t50_pers is not None and max_t20 is not None
+                       and qc.get("tail_rms_50ms", 0.0) > max_t50_pers
+                       and qc.get("tail_rms_20ms", 0.0) > max_t20
+                       and qc.get("tail_rms_10ms", 0.0) > max_t10_hard)
+        if abrupt_dual or abrupt_hard or abrupt_pers:
             reasons.append("abrupt_truncation")
     max_bunched = limits.get("max_tail_bunched_phones")
     if (max_bunched is not None
@@ -181,6 +188,9 @@ def gate(row, limits):
     max_sp_pause = limits.get("max_sp_pause_frames")
     if max_sp_pause is not None and qc.get("max_sp_pause_frames", 0) > max_sp_pause:
         reasons.append("overlong_sp_pause")
+    max_gap = limits.get("max_pause_onset_gap_frames")
+    if max_gap is not None and qc.get("max_pause_onset_gap_frames", 0) > max_gap:
+        reasons.append("overlong_pause_onset_gap")
     if limits.get("reject_text_audio_mismatch") and qc.get("text_audio_mismatch"):
         reasons.append(f"text_audio_mismatch:{qc['text_audio_mismatch']}")
     for r in qc.get("lattice_reject_reasons") or ():
@@ -236,9 +246,15 @@ def main():
     parser.add_argument("--max-tail-rms-20ms", type=float, default=0.025)
     parser.add_argument("--max-tail-rms-20ms-hard", type=float, default=0.038)
     parser.add_argument("--max-tail-rms-10ms-hard", type=float, default=0.020)
+    parser.add_argument("--max-tail-rms-50ms-persistent", type=float, default=None,
+                        help="v1.2: reject EOS<=2 when RMS50>val, RMS20>max_tail_rms_20ms, and RMS10>max_tail_rms_10ms_hard")
     parser.add_argument("--max-tail-bunched-phones", type=int, default=4)
     parser.add_argument("--max-eos-frames", type=int, default=None)
     parser.add_argument("--max-sp-pause-frames", type=int, default=None)
+    parser.add_argument("--max-pause-onset-gap-frames", type=int, default=None,
+                        help="v1.2: reject clips whose residual post-pause onset gap exceeds N frames")
+    parser.add_argument("--exclude-texts", type=Path, default=None,
+                        help="v1.2: JSON list of curated broken-source text_hash records to exclude across all splits/voices")
     parser.add_argument("--reject-overlong-silent", action="store_true", default=False)
     args = parser.parse_args()
     if args.bidirectional_liaisons and not args.detect_divergences:
@@ -260,10 +276,17 @@ def main():
     limits = {key: getattr(args, key) for key in ("max_weak_phone_fraction", "min_token_probability", "max_phone_frames",
                                                     "min_vowel_voiced", "min_phones_per_second", "max_phones_per_second",
                                                     "max_tail_rms_50ms", "max_tail_rms_20ms", "max_tail_rms_20ms_hard",
-                                                    "max_tail_rms_10ms_hard", "max_tail_bunched_phones",
-                                                    "max_eos_frames", "max_sp_pause_frames", "reject_overlong_silent")}
+                                                    "max_tail_rms_10ms_hard", "max_tail_rms_50ms_persistent",
+                                                    "max_tail_bunched_phones", "max_eos_frames", "max_sp_pause_frames",
+                                                    "max_pause_onset_gap_frames", "reject_overlong_silent")}
     limits["reject_text_audio_mismatch"] = bool(args.check_numeric_mismatch)
     limits["max_tokens"] = config.max_tokens
+    excluded_texts: dict[str, str] = {}
+    exclude_texts_sha256 = None
+    if args.exclude_texts is not None:
+        exclude_texts_sha256 = file_hash(args.exclude_texts)
+        for rec in json.loads(args.exclude_texts.read_text(encoding="utf-8")):
+            excluded_texts[rec["text_hash"]] = rec.get("reason", "curated_text_exclusion")
     started = time.time()
 
     def log(message):
@@ -281,6 +304,7 @@ def main():
         "frontend_rules": frontend_rules_fingerprint(), "frontend_rules_version": FRONTEND_RULES_VERSION,
         **frontend_runtime(), "aligner": {"model": ALIGNER_MODEL, "revision": recognizer.revision},
         "alignment": settings.to_dict(), "limits": limits, "stage": args.stage,
+        "exclude_texts_sha256": exclude_texts_sha256,
         "refine_band": args.refine_band if args.refine else None,
         "dataset_revision": args.dataset_revision, "limit": args.limit,
         "sources": {split: file_hash(args.features / (split + ".jsonl")) for split in args.splits},
@@ -339,6 +363,11 @@ def main():
         log(f"aligning {split}: {len(pending)} pending, {len(done)} done")
         with journal.open("a", encoding="utf-8") as stream:
             for count, row in enumerate(pending, 1):
+                if row["text_hash"] in excluded_texts:
+                    record = {"id": row["id"], "ok": False, "reason": f"curated_exclusion:{excluded_texts[row['text_hash']]}"}
+                    append(stream, record, sync=count % 200 == 0 or count == len(pending))
+                    done[row["id"]] = record
+                    continue
                 ph = phonemes[row["text_hash"]]
                 if not isinstance(ph, Phonemized):
                     record = {"id": row["id"], "ok": False, "reason": f"PhonemizeError: {ph}"}
