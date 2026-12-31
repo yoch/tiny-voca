@@ -4,10 +4,10 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { readGGUF, TinyVoca } from "./tiny-voca.js";
-import { fromGGUF, synthesizeSplitFr, utterancesOfFr } from "./g2p_fr.js";
+import { fromGGUF, interSentencePauseSamples, synthesizeSplitFr, utterancesOfFr } from "./g2p_fr.js";
 import { limited, wav } from "./text.js";
 
-const options = { voice: "F1", output: "tiny-voca-fr.wav", file: "", speed: "1.0" };
+const options = { voice: "", output: "tiny-voca-fr.wav", file: "", speed: "1.0", pause: "auto" };
 const words = [];
 for (let args = process.argv.slice(2); args.length; ) {
   const arg = args.shift();
@@ -45,6 +45,7 @@ const phonemizer = fromGGUF(file);
 const ready = performance.now();
 
 const limit = voca.config.max_tokens - 12;
+const voice = options.voice || voca.voices[0];
 const utterances = utterancesOfFr(text, phonemizer, limit);
 if (!utterances.length) {
   console.error("tiny-voca only reads French for now (nothing to pronounce).");
@@ -53,9 +54,14 @@ if (!utterances.length) {
 
 const seedRef = { n: 0 };
 const chunks = [];
-for (const utt of utterances) {
-  for (const { audio } of synthesizeSplitFr(voca, phonemizer, utt, { voice: options.voice, speed, seedRef, limit })) {
+for (let i = 0; i < utterances.length; i++) {
+  const utt = utterances[i];
+  for (const { audio } of synthesizeSplitFr(voca, phonemizer, utt, { voice, speed, seedRef, limit })) {
     chunks.push(audio);
+  }
+  if (i < utterances.length - 1 && options.pause !== "0" && options.pause !== "off") {
+    const pad = interSentencePauseSamples(utt.text, voca.config.sample_rate, speed);
+    if (pad > 0) chunks.push(new Float32Array(pad));
   }
 }
 const whole = new Float32Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0));

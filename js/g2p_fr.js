@@ -3,8 +3,9 @@
 // via readGGUF from ./tiny-voca.js and outputs { symbols, ids, stress } for TinyVoca.synthesize.
 
 import { readGGUF } from "./tiny-voca.js";
+import { multiplyInto, depthwiseInto, ropeTable, attentionHeadTiled } from "./kernels.js";
 
-export const MICRO_TN_VERSION = 5;
+export const MICRO_TN_VERSION = 6;
 
 export class NothingToPronounce extends Error {
   constructor(message = "the text has nothing to pronounce") {
@@ -45,6 +46,40 @@ const QUOTE_MAP = {
 };
 const EMAIL_LOCAL_INITIALISMS = new Set(["dpo", "rh", "drh", "sav", "ceo", "cto", "pdg", "hr", "it"]);
 const CCTLD_INITIALISMS = new Set(["fr", "uk", "ch", "be", "de", "ca", "io", "eu", "ai", "tv", "it", "es", "nl", "jp"]);
+const CAPS_KEEP_ACRONYMS = new Set([
+  "IA", "API", "URL", "SQL", "CPU", "GPU", "USB", "VIP",
+  "CEO", "CTO", "CFO", "OK", "DJ", "JO", "IP", "IT", "IOS", "UI", "UX",
+  "VR", "AR", "XR", "FAQ", "SAV", "IDE", "SDK", "CLI", "LED", "UHD",
+  "CIA", "NSA", "FBI", "IBM", "AMD", "ARM", "AWS", "GCP",
+  "ENA", "ENS", "HEC", "IUT", "CPAM", "CNIL", "INSEE", "INRIA",
+  "EDF", "RATP", "IFOP", "AFP", "IGN", "ONU", "OMS", "ONG", "OPEP", "PIB",
+  "TVA", "ADN", "ARN", "VIH", "IRM", "USA", "UE", "UK", "EUR", "USD", "CHF",
+  "GBP", "JPY", "OGM", "PME", "PMI", "PDG", "DRH", "CDI", "CDD", "RSA", "RER",
+  "CHU", "ZAC", "ZFE", "DPE", "GES", "EURL", "SARL", "SASU", "SCI", "GIE",
+  "CSE", "EHPAD", "URSSAF", "AFNOR", "ESA", "NATO",
+  "ONNX", "GGUF", "JSON", "WAV", "WASM", "YAML", "TOML", "CUDA", "BIOS",
+  "UEFI", "UUID", "SIMD", "ASIC", "FPGA", "NVME", "HDMI",
+  "OLED", "EPUB", "DOCX", "XLSX", "PPTX", "JPEG", "AVIF", "WEBP", "HEIC",
+  "FLAC", "VOIP", "IBAN", "SEPA", "RGPD", "SIRET", "SIREN", "ARCEP",
+  "ANSSI", "INSERM", "CNES", "ADEME",
+  "UDP", "UTF", "ASCII", "GIF", "ASR", "OCR", "VRAM", "SATA", "PCIE",
+  "DDR", "NFC", "LTE", "ADSL", "FTTH",
+]);
+const CAPS_LOWER_UNITS_ABBRS = new Set([
+  "KM", "CM", "MM", "KG", "MG", "ML", "CL", "DL", "KW", "MW", "DB",
+  "MS", "NS", "HZ", "KHZ", "MHZ", "GHZ", "KWH",
+  "MME", "MMES", "MLLE", "MLLES", "CF", "PP",
+]);
+const CAPS_ROMAN_CTX = new Set([
+  "CHAPITRE", "TOME", "ACTE", "SCÈNE", "SCENE", "LIVRE", "PARTIE", "VOLUME", "ARTICLE", "SIÈCLE", "SIECLE",
+  "LOUIS", "HENRI", "CHARLES", "FRANÇOIS", "FRANCOIS", "PHILIPPE", "NAPOLÉON", "NAPOLEON",
+  "ÉDOUARD", "EDOUARD", "GEORGE", "GEORGES", "ALBERT", "PIE", "LÉON", "LEON",
+]);
+const CAPS_VOWEL_RE = /[AEIOUYÀÂÄÉÈÊËÎÏÔÖÙÛÜŸŒÆ]/;
+const CAPS_UPPER_RE = /[A-ZÀ-ÖØ-ÞŒŸ]/;
+const CAPS_LOWER_RE = /[a-zà-öø-ÿœ]/;
+const CAPS_WORD_RE = /[A-ZÀ-ÖØ-ÞŒŸ]+/g;
+const CAPS_ROMAN_NUM_RE = /^(?:X{0,3}(?:IX|IV|V?I{0,3}))$/;
 const MIXED_FRAC_WORDS = {
   "½": "et demi",
   "¼": "et un quart",
@@ -311,9 +346,65 @@ function foldNonFrenchDiacritics(text) {
   return out;
 }
 
+function normalizeAllCapsSentence(text) {
+  if (!text || !CAPS_UPPER_RE.test(text) || CAPS_LOWER_RE.test(text)) return text;
+  const matches = Array.from(text.matchAll(CAPS_WORD_RE));
+  if (matches.filter((m) => m[0].length >= 2).length < 2) return text;
+
+  const keepUpper = (idx) => {
+    const m = matches[idx];
+    const tok = m[0];
+    const start = m.index;
+    const end = start + tok.length;
+    if (CAPS_KEEP_ACRONYMS.has(tok)) return true;
+    if (tok.length >= 2 && tok.length <= 5 && !CAPS_VOWEL_RE.test(tok) && !CAPS_LOWER_UNITS_ABBRS.has(tok)) return true;
+    if (tok.length === 1) {
+      const prevCh = start > 0 ? text[start - 1] : "";
+      if ((tok === "C" || tok === "F") && /°[ \t\u00a0\u202f]*$/.test(text.slice(0, start))) return true;
+      if ((tok === "L" || tok === "V" || tok === "A" || tok === "W") && /[0-9][ \t\u00a0\u202f]*$/.test(text.slice(0, start)) && (end === text.length || !/\p{L}/u.test(String.fromCodePoint(text.codePointAt(end))))) return true;
+      if (tok === "M" && end < text.length && text[end] === "." && ["", " ", "\t", "\u00a0", "\u202f", "\n", "(", '"', "«"].includes(prevCh)) return true;
+      if (tok === "M" && end < text.length && (text[end] === "€" || text[end] === "$" || text[end] === "£") && /[0-9][ \t\u00a0\u202f]*$/.test(text.slice(0, start))) return true;
+      if (tok === "N" && text.slice(start, start + 4) === "N.B.") return true;
+      if (tok === "B" && start >= 2 && text.slice(start - 2, start + 2) === "N.B.") return true;
+    }
+    if (idx > 0 && CAPS_ROMAN_NUM_RE.test(tok) && CAPS_ROMAN_CTX.has(matches[idx - 1][0])) {
+      const prevEnd = matches[idx - 1].index + matches[idx - 1][0].length;
+      if (!text.slice(prevEnd, start).trim()) return true;
+    }
+    return false;
+  };
+
+  const keepFlags = matches.map((_, i) => keepUpper(i));
+  if (!matches.some((m, i) => !keepFlags[i] && m[0].length >= 2)) return text;
+
+  let out = "";
+  let cursor = 0;
+  let capitalizedFirst = false;
+  for (let i = 0; i < matches.length; i++) {
+    const m = matches[i];
+    const tok = m[0];
+    out += text.slice(cursor, m.index);
+    if (keepFlags[i]) {
+      out += tok;
+      if (!capitalizedFirst) capitalizedFirst = true;
+    } else {
+      let low = tok.toLowerCase();
+      if (!capitalizedFirst) {
+        low = low[0].toUpperCase() + low.slice(1);
+        capitalizedFirst = true;
+      }
+      out += low;
+    }
+    cursor = m.index + tok.length;
+  }
+  out += text.slice(cursor);
+  return out;
+}
+
 export function prepareFrenchStructure(text) {
   if (!text || !text.trim()) return text;
   text = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  text = text.split("\n").map((ln) => normalizeAllCapsSentence(ln)).join("\n");
   let lines = text.split("\n");
   if (lines.some((ln) => /^\s*[-•*]\s+\S/.test(ln))) {
     lines = lines.map((ln) => {
@@ -370,8 +461,15 @@ export function prepareFrenchStructure(text) {
   text = text.replace(new RegExp(`${BL}Dr\\.?\\s+(?=[A-ZÀ-ÖØ-ÞŒ])`, "gu"), "Docteur ");
   text = text.replace(new RegExp(`${BL}Av\\.\\s+(?=(?:[A-ZÀ-ÖØ-ÞŒ]|(?:de|du|des)\\s|d['’]|l['’]))(?!J\\.-?C)`, "gu"), "Avenue ");
   text = text.replace(new RegExp(`${BL}av\\.\\s+(?=(?:[A-ZÀ-ÖØ-ÞŒ]|(?:de|du|des)\\s|d['’]|l['’]))(?!J\\.-?C)`, "gu"), "avenue ");
-  text = text.replace(new RegExp(`${BL}Bd\\.\\s+(?=(?:[A-ZÀ-ÖØ-ÞŒ]|(?:de|du|des)\\s|d['’]|l['’]))`, "gu"), "Boulevard ");
-  text = text.replace(new RegExp(`${BL}bd\\.\\s+(?=(?:[A-ZÀ-ÖØ-ÞŒ]|(?:de|du|des)\\s|d['’]|l['’]))`, "gu"), "boulevard ");
+  text = text.replace(new RegExp(`${BL}Bd\\.[ \\t\\u00a0\\u202f]+(?=(?:[A-ZÀ-ÖØ-ÞŒ]|(?:de|du|des)[ \\t\\u00a0\\u202f]|d['’]|l['’]))`, "gu"), "Boulevard ");
+  text = text.replace(new RegExp(`${BL}bd\\.[ \\t\\u00a0\\u202f]+(?=(?:[A-ZÀ-ÖØ-ÞŒ]|(?:de|du|des)[ \\t\\u00a0\\u202f]|d['’]|l['’]))`, "gu"), "boulevard ");
+  text = text.replace(new RegExp(`${BL}Bd[ \\t\\u00a0\\u202f]+(?=[A-ZÀ-ÖØ-ÞŒ])`, "gu"), "Boulevard ");
+  text = text.replace(/((?:^|[ \t\u00a0\u202f,(])[0-9]{1,4}(?:[ \t\u00a0\u202f]*(?:bis|ter))?,?[ \t\u00a0\u202f]+)(?:Bd|bd)[ \t\u00a0\u202f]+(?=(?:[A-ZÀ-ÖØ-ÞŒ]|(?:de|du|des)[ \t\u00a0\u202f]|d['’]|l['’]))/gu, "$1boulevard ");
+  text = text.replace(new RegExp(`${BL}Rte\\.[ \\t\\u00a0\\u202f]+(?=(?:[A-ZÀ-ÖØ-ÞŒ]|(?:de|du|des|nationale|départementale|forestière)[ \\t\\u00a0\\u202f]|d['’]|l['’]))`, "gu"), "Route ");
+  text = text.replace(new RegExp(`${BL}rte\\.[ \\t\\u00a0\\u202f]+(?=(?:[A-ZÀ-ÖØ-ÞŒ]|(?:de|du|des|nationale|départementale|forestière)[ \\t\\u00a0\\u202f]|d['’]|l['’]))`, "gu"), "route ");
+  text = text.replace(/((?:^|[ \t\u00a0\u202f,(])[0-9]{1,4}(?:[ \t\u00a0\u202f]*(?:bis|ter))?,?[ \t\u00a0\u202f]+)(?:Rte|rte)[ \t\u00a0\u202f]+(?=(?:[A-ZÀ-ÖØ-ÞŒ]|(?:de|du|des|nationale|départementale|forestière)[ \t\u00a0\u202f]|d['’]|l['’]))/gu, "$1route ");
+  text = text.replace(new RegExp(`${BL}(?:Rte|RTE)[ \\t\\u00a0\\u202f]+(?=(?:[Nn]ationale|[Dd]épartementale|[Ff]orestière|NATIONALE|DÉPARTEMENTALE|FORESTIÈRE)${BR})`, "gu"), "Route ");
+  text = text.replace(new RegExp(`${BL}rte[ \\t\\u00a0\\u202f]+(?=(?:nationale|départementale|forestière)${BR})`, "gu"), "route ");
   text = text.replace(new RegExp(`${BL}St\\.\\s+(?=[A-ZÀ-ÖØ-ÞŒ])`, "gu"), "Saint ");
   text = text.replace(new RegExp(`${BL}Ste\\.\\s+(?=[A-ZÀ-ÖØ-ÞŒ])`, "gu"), "Sainte ");
   text = text.replace(new RegExp(`${BL}Bât\\.\\s*`, "gu"), "Bâtiment ");
@@ -416,6 +514,22 @@ export function normalizeFrenchForG2P(text) {
   text = text.replace(/(\d)\s*([½¼¾⅓⅔])/g, (_, d, f) => `${d} ${MIXED_FRAC_WORDS[f]}`);
   text = text.replace(/(?<!\d)½/g, "1/2").replace(/(?<!\d)¼/g, "1/4").replace(/(?<!\d)¾/g, "3/4")
              .replace(/(?<!\d)⅓/g, "1/3").replace(/(?<!\d)⅔/g, "2/3");
+  text = text.replace(/≥/g, " supérieur ou égal à ").replace(/≤/g, " inférieur ou égal à ").replace(/≠/g, " différent de ");
+  text = text.replace(/(?<=[0-9A-Za-zÀ-ÖØ-öø-ÿŒœ)%°])[ \t\u00a0\u202f]*>=[ \t\u00a0\u202f]*(?=[-+]?[0-9]|[A-Za-zÀ-ÖØ-öø-ÿŒœ(])/g, " supérieur ou égal à ");
+  text = text.replace(/(?<=[0-9A-Za-zÀ-ÖØ-öø-ÿŒœ)%°])[ \t\u00a0\u202f]*<=[ \t\u00a0\u202f]*(?=[-+]?[0-9]|[A-Za-zÀ-ÖØ-öø-ÿŒœ(])/g, " inférieur ou égal à ");
+  text = text.replace(/(?<=[0-9A-Za-zÀ-ÖØ-öø-ÿŒœ)%°])[ \t\u00a0\u202f]*!=[ \t\u00a0\u202f]*(?=[-+]?[0-9]|[A-Za-zÀ-ÖØ-öø-ÿŒœ(])/g, " différent de ");
+  text = text.replace(/(^|[ \t\u00a0\u202f\n(])>=[ \t\u00a0\u202f]*(?=[-+]?[0-9])/g, "$1supérieur ou égal à ");
+  text = text.replace(/(^|[ \t\u00a0\u202f\n(])<=[ \t\u00a0\u202f]*(?=[-+]?[0-9])/g, "$1inférieur ou égal à ");
+  text = text.replace(/(^|[ \t\u00a0\u202f\n(])!=[ \t\u00a0\u202f]*(?=[-+]?[0-9])/g, "$1différent de ");
+  text = text.replace(/(?<=[0-9A-Za-zÀ-ÖØ-öø-ÿŒœ)%°])[ \t\u00a0\u202f]+>[ \t\u00a0\u202f]+(?=[-+]?[0-9]|[A-Za-zÀ-ÖØ-öø-ÿŒœ(])/g, " supérieur à ");
+  text = text.replace(/(?<=[0-9A-Za-zÀ-ÖØ-öø-ÿŒœ)%°])[ \t\u00a0\u202f]+<[ \t\u00a0\u202f]+(?=[-+]?[0-9]|[A-Za-zÀ-ÖØ-öø-ÿŒœ(])/g, " inférieur à ");
+  const heartGuard = `(?!3(?!(?:[0-9%°€$£]|[.,][0-9]|[ \\t\\u00a0\\u202f]*(?:ms|min|km|cm|mm|kg|mg|ml|cl|dl|Go|Mo|Ko|To|Hz|kHz|MHz|GHz|dB|kW|MW|[µμ][sgm]|(?:k|c|m)?m[²³]|[smgLlhWVA])(?![A-Za-zÀ-ÖØ-öø-ÿŒœ]))))`;
+  text = text.replace(/((?:(?<![0-9A-Za-zÀ-ÖØ-öø-ÿŒœ</=.])[0-9]+(?:[.,][0-9]+)?|[)%°]))[ \t\u00a0\u202f]*>[ \t\u00a0\u202f]*(?=[-+]?[0-9]|[A-Za-zÀ-ÖØ-öø-ÿŒœ](?![A-Za-zÀ-ÖØ-öø-ÿŒœ>]))/g, "$1 supérieur à ");
+  text = text.replace(new RegExp(`((?:(?<![0-9A-Za-zÀ-ÖØ-öø-ÿŒœ</=.])[0-9]+(?:[.,][0-9]+)?|[)%°]))[ \\t\\u00a0\\u202f]*<[ \\t\\u00a0\\u202f]*(?=${heartGuard}[-+]?[0-9]|[A-Za-zÀ-ÖØ-öø-ÿŒœ](?![A-Za-zÀ-ÖØ-öø-ÿŒœ>]))`, "gu"), "$1 inférieur à ");
+  text = text.replace(/((?<![A-Za-zÀ-ÖØ-öø-ÿŒœ</=])[A-Za-zÀ-ÖØ-öø-ÿŒœ])[ \t\u00a0\u202f]*>[ \t\u00a0\u202f]*(?=[-+]?[0-9]|[A-Za-zÀ-ÖØ-öø-ÿŒœ](?![A-Za-zÀ-ÖØ-öø-ÿŒœ>]))/g, "$1 supérieur à ");
+  text = text.replace(new RegExp(`((?<![A-Za-zÀ-ÖØ-öø-ÿŒœ</=])[A-Za-zÀ-ÖØ-öø-ÿŒœ])[ \\t\\u00a0\\u202f]*<[ \\t\\u00a0\\u202f]*(?=${heartGuard}[-+]?[0-9]|[A-Za-zÀ-ÖØ-öø-ÿŒœ](?![A-Za-zÀ-ÖØ-öø-ÿŒœ>]))`, "gu"), "$1 inférieur à ");
+  text = text.replace(/(?<=[^ \t\u00a0\u202f\n])[ \t\u00a0\u202f]+>(?=[-+]?[0-9])/g, " supérieur à ");
+  text = text.replace(new RegExp(`(^|[ \\t\\u00a0\\u202f\\n])<(?=${heartGuard}[-+]?[0-9])`, "gu"), "$1inférieur à ");
   text = text.replace(new RegExp(`(${UNIT_NUM_SRC})\\s*m[³3]/s(?![\\p{L}\\p{N}_²³])`, "gu"), (_, n) => formatUnit(n, "mètre cube par seconde", "mètres cubes par seconde"));
   text = text.replace(new RegExp(`(${UNIT_NUM_SRC})\\s*m[³3]/h(?![\\p{L}\\p{N}_²³])`, "gu"), (_, n) => formatUnit(n, "mètre cube par heure", "mètres cubes par heure"));
   text = text.replace(new RegExp(`(${UNIT_NUM_SRC})\\s*km²(?![\\p{L}\\p{N}_²³])`, "gu"), (_, n) => formatUnit(n, "kilomètre carré", "kilomètres carrés"));
@@ -480,8 +594,8 @@ export function normalizeFrenchForG2P(text) {
 
   // 3. Signs & everyday symbols.
   text = text.replace(/±/g, " plus ou moins ").replace(/&/g, " et ")
-             .replace(/×/g, " fois ").replace(/÷/g, " divisé par ")
-             .replace(/=/g, " égale ").replace(/§/g, " paragraphe ");
+             .replace(/×/g, " fois ").replace(/÷/g, " divisé par ");
+  text = text.replace(/(?<![<>!=])=(?![>=])/g, " égale ").replace(/§/g, " paragraphe ");
   text = text.replace(/~\s*(?=\d)/g, "environ ").replace(/~/g, " environ ");
   text = text.replace(/#\s*(?=\d)/g, "numéro ").replace(/#/g, " dièse ");
   text = text.replace(new RegExp(`(?<!${W})\\+(?=\\d)`, "gu"), "plusse ").replace(/\+/g, " plusse ");
@@ -685,9 +799,13 @@ export function fitSentenceFr(sentence, phonemizer, limit) {
   const norm = normalizeFrenchForG2P(sentence);
   if (!norm) return [];
   // Pre-split before running neural attention so O(N^2) work stays bounded by max_chars.
-  if (Array.from(norm).length > maxChars) {
+  const chars = Array.from(norm);
+  if (chars.length > maxChars) {
     const parts = splitLongText(norm);
     if (parts.length > 1) return parts.flatMap((part) => fitSentenceFr(part, phonemizer, limit));
+    const chunks = [];
+    for (let i = 0; i < chars.length; i += maxChars) chunks.push(chars.slice(i, i + maxChars).join(""));
+    return chunks.flatMap((part) => fitSentenceFr(part, phonemizer, limit));
   }
   let result;
   try {
@@ -705,6 +823,30 @@ export function fitSentenceFr(sentence, phonemizer, limit) {
   return parts.flatMap((part) => fitSentenceFr(part, phonemizer, limit));
 }
 
+export function interSentencePauseSeconds(text, speed = 1.0) {
+  const trimmed = String(text || "").replace(/["'”’)\]\u00BB\s]+$/u, "");
+  let base = 0.0;
+  if (trimmed.endsWith("?")) base = 0.26;
+  else if (trimmed.endsWith("…") || trimmed.endsWith("...")) base = 0.28;
+  else if (trimmed.endsWith("!")) base = 0.24;
+  else if (trimmed.endsWith(".")) base = 0.22;
+  else if (/[,;:—]$/.test(trimmed)) base = 0.08;
+  if (!base) return 0;
+  const rate = Number.isFinite(speed) && speed > 0 ? Math.max(0.5, Math.min(2.0, speed)) : 1.0;
+  return base / rate;
+}
+
+export function interSentencePauseSamples(text, sampleRate = 24000, speed = 1.0) {
+  return Math.round(interSentencePauseSeconds(text, speed) * sampleRate);
+}
+
+export function appendSilence(samples, silenceSamples) {
+  if (!(silenceSamples > 0)) return samples;
+  const out = new Float32Array(samples.length + silenceSamples);
+  out.set(samples, 0);
+  return out;
+}
+
 export function utterancesOfFr(text, phonemizer, limit) {
   const structured = prepareFrenchStructure(text);
   return sentencesFr(finishedFr(structured)).flatMap((sentence) => fitSentenceFr(sentence, phonemizer, limit));
@@ -718,7 +860,6 @@ const MAX_POOL_KEYS = 64;
 const MAX_PER_BUCKET = 8;
 const lent = [];
 const spare = new Map();
-let fourScratch = new Float64Array(4 * 512);
 
 function floats(count) {
   const bucket = spare.get(count);
@@ -762,29 +903,7 @@ function geluInPlace(x) {
 }
 
 function multiply(x, count, weight, bias, outputs, inputs, out = null) {
-  const y = out || floats(count * outputs);
-  if (4 * inputs > fourScratch.length) fourScratch = new Float64Array(4 * inputs);
-  const four = fourScratch;
-  for (let t = 0; t < count; t += 4) {
-    const t1 = Math.min(t + 1, count - 1), t2 = Math.min(t + 2, count - 1), t3 = Math.min(t + 3, count - 1);
-    for (let i = 0; i < inputs; i++) {
-      four[4 * i] = x[t * inputs + i]; four[4 * i + 1] = x[t1 * inputs + i];
-      four[4 * i + 2] = x[t2 * inputs + i]; four[4 * i + 3] = x[t3 * inputs + i];
-    }
-    for (let o = 0; o < outputs; o += 2) {
-      const p = Math.min(o + 1, outputs - 1);
-      let a0 = bias ? bias[o] : 0, a1 = a0, a2 = a0, a3 = a0;
-      let b0 = bias ? bias[p] : 0, b1 = b0, b2 = b0, b3 = b0;
-      for (let i = 0, w = o * inputs, u = p * inputs; i < 4 * inputs; i += 4, w++, u++) {
-        const v = weight[w], z = weight[u], x0 = four[i], x1 = four[i + 1], x2 = four[i + 2], x3 = four[i + 3];
-        a0 += v * x0; a1 += v * x1; a2 += v * x2; a3 += v * x3;
-        b0 += z * x0; b1 += z * x1; b2 += z * x2; b3 += z * x3;
-      }
-      y[t * outputs + o] = a0; y[t1 * outputs + o] = a1; y[t2 * outputs + o] = a2; y[t3 * outputs + o] = a3;
-      y[t * outputs + p] = b0; y[t1 * outputs + p] = b1; y[t2 * outputs + p] = b2; y[t3 * outputs + p] = b3;
-    }
-  }
-  return y;
+  return multiplyInto(x, count, weight, bias, outputs, inputs, out || floats(count * outputs));
 }
 
 function normalize(x, count, { weight, bias, rms }) {
@@ -812,18 +931,7 @@ function normalize(x, count, { weight, bias, rms }) {
 }
 
 function depthwise(x, count, weight, bias, channels, taps, dilation = 1) {
-  const y = floats(count * channels), reach = taps >> 1;
-  for (let t = 0; t < count; t++) {
-    for (let c = 0; c < channels; c++) {
-      let sum = bias[c];
-      for (let k = 0; k < taps; k++) {
-        const pos = t + (k - reach) * dilation;
-        if (pos >= 0 && pos < count) sum += weight[c * taps + k] * x[pos * channels + c];
-      }
-      y[t * channels + c] = sum;
-    }
-  }
-  return y;
+  return depthwiseInto(x, count, weight, bias, channels, taps, dilation, floats(count * channels));
 }
 
 function attention(x, count, blk, heads, turn, ropeHalf) {
@@ -833,7 +941,6 @@ function attention(x, count, blk, heads, turn, ropeHalf) {
   const queries = floats(count * width), keys = floats(count * width), values = floats(width * count);
 
   for (let h = 0; h < heads; h++) {
-    const hMark = lent.length;
     for (let t = 0; t < count; t++) {
       const q = t * 3 * channels + h * width, k = q + channels, v = k + channels, row = t * width;
       if (ropeHalf) {
@@ -855,17 +962,7 @@ function attention(x, count, blk, heads, turn, ropeHalf) {
       }
       for (let i = 0; i < width; i++) values[i * count + t] = qkv[v + i];
     }
-    const share = multiply(queries, count, keys, null, count, width);
-    for (let t = 0; t < count; t++) {
-      const row = t * count;
-      let top = -Infinity, total = 0;
-      for (let j = 0; j < count; j++) top = Math.max(top, share[row + j]);
-      for (let j = 0; j < count; j++) total += share[row + j] = Math.exp((share[row + j] - top) * scale);
-      for (let j = 0; j < count; j++) share[row + j] /= total;
-    }
-    const mix = multiply(share, count, values, null, width, count);
-    for (let t = 0; t < count; t++) mixed.set(mix.subarray(t * width, (t + 1) * width), t * channels + h * width);
-    giveBack(hMark);
+    attentionHeadTiled(queries, keys, values, count, width, scale, mixed, channels, h * width);
   }
   return multiply(mixed, count, blk.out.weight, blk.out.bias, channels, channels);
 }
@@ -976,20 +1073,7 @@ export class FrenchG2P {
 
   _ropeTable(count) {
     if (!this._hasAttn) return null;
-    if (count <= this._turnLen) return this._turn;
-    const width = this.config.channels / this.config.heads;
-    const cap = Math.max(count, 256);
-    const turn = new Float64Array(cap * width);
-    for (let t = 0; t < cap; t++) {
-      for (let i = 0; i < width; i += 2) {
-        const angle = t / (10000 ** (i / width));
-        turn[t * width + i] = Math.cos(angle);
-        turn[t * width + i + 1] = Math.sin(angle);
-      }
-    }
-    this._turn = turn;
-    this._turnLen = cap;
-    return turn;
+    return ropeTable(count, this.config.channels / this.config.heads);
   }
 
   encodeChars(text) {
@@ -1115,9 +1199,12 @@ export function fromGGUF(ggufOrBuffer) {
 export function synthesizeSplitFr(voca, phonemizer, utt, { voice, speed = 1.0, seedRef = { n: 0 }, limit } = {}) {
   const tokenLimit = limit ?? (voca.config.max_tokens - 12);
   try {
+    const out = voca.synthesize(utt.ids, utt.stress, { voice, speed, seed: seedRef.n++ });
     return [{
       phonemes: utt.phonemes,
-      audio: voca.synthesize(utt.ids, utt.stress, { voice, speed, seed: seedRef.n++ }).audio,
+      audio: out.audio,
+      durations: out.durations,
+      f0: out.f0,
     }];
   } catch (error) {
     if (!String(error && error.message || "").includes("too long")) throw error;

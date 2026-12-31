@@ -1,0 +1,13 @@
+[build]
+target = "wasm32-unknown-unknown"
+
+[target.wasm32-unknown-unknown]
+rustflags = [
+  "-C", "target-cpu=mvp",
+  "-C", "target-feature=+simd128",
+  "-C", "link-arg=--import-memory",
+  "-C", "link-arg=--no-entry",
+  "-C", "link-arg=-z",
+  "-C", "link-arg=stack-size=4096",
+  "-C", "link-arg=--strip-all",
+]

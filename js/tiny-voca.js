@@ -1,3 +1,6 @@
+import { multiplyInto, depthwiseInto, ropeTable, attentionHeadTiled } from "./kernels.js";
+import { createSimdBackend, disableSimd, isSimdReady, SimdTrapError } from "./simd.js";
+
 export function readGGUF(buffer) {
   const view = new DataView(buffer), bytes = new Uint8Array(buffer), decoder = new TextDecoder();
   let at = 0;
@@ -48,14 +51,24 @@ function unpack(buffer, start, type, count) {
   if (type === 1) {
     for (let i = 0; i < count; i++) out[i] = half(view.getUint16(2 * i, true));
   } else if (type === 8) {
-    for (let i = 0; i < count; i++) {
-      const block = (i >> 5) * 34;
-      out[i] = half(view.getUint16(block, true)) * view.getInt8(block + 2 + (i & 31));
+    for (let i = 0, block = 0; i < count; i += 32, block += 34) {
+      const scale = half(view.getUint16(block, true));
+      const end = i + 32 < count ? i + 32 : count;
+      for (let j = 0, k = i; k < end; j++, k++) {
+        out[k] = scale * view.getInt8(block + 2 + j);
+      }
     }
   } else if (type === 2) {
-    for (let i = 0; i < count; i++) {
-      const block = (i >> 5) * 18, byte = view.getUint8(block + 2 + (i & 15));
-      out[i] = half(view.getUint16(block, true)) * (((i & 16) ? byte >> 4 : byte & 15) - 8);
+    for (let i = 0, block = 0; i < count; i += 32, block += 18) {
+      const scale = half(view.getUint16(block, true));
+      const end = i + 32 < count ? i + 32 : count;
+      const mid = i + 16 < end ? i + 16 : end;
+      for (let j = 0, k = i; k < mid; j++, k++) {
+        out[k] = scale * ((view.getUint8(block + 2 + j) & 15) - 8);
+      }
+      for (let j = 0, k = mid; k < end; j++, k++) {
+        out[k] = scale * ((view.getUint8(block + 2 + j) >> 4) - 8);
+      }
     }
   } else {
     throw new Error(`tensor type ${type} is not supported`);
@@ -74,7 +87,7 @@ export const spent = {};
 const now = () => performance.now();
 const tick = (name, since) => { spent[name] = (spent[name] || 0) + now() - since; };
 
-let lent = [], spare = new Map();
+let lent = [], spare = new Map(), activeSimd = null;
 function floats(count) {
   const array = spare.get(count)?.pop() || new Float32Array(count);
   lent.push(array);
@@ -89,30 +102,21 @@ function giveBack(mark) {
 }
 
 function multiply(x, count, weight, bias, outputs, inputs) {
-  const y = floats(count * outputs), four = new Float64Array(4 * inputs);
-  for (let t = 0; t < count; t += 4) {
-    const t1 = Math.min(t + 1, count - 1), t2 = Math.min(t + 2, count - 1), t3 = Math.min(t + 3, count - 1);
-    for (let i = 0; i < inputs; i++) {
-      four[4 * i] = x[t * inputs + i]; four[4 * i + 1] = x[t1 * inputs + i];
-      four[4 * i + 2] = x[t2 * inputs + i]; four[4 * i + 3] = x[t3 * inputs + i];
-    }
-    for (let o = 0; o < outputs; o += 2) {
-      const p = Math.min(o + 1, outputs - 1);
-      let a0 = bias[o], a1 = a0, a2 = a0, a3 = a0, b0 = bias[p], b1 = b0, b2 = b0, b3 = b0;
-      for (let i = 0, w = o * inputs, u = p * inputs; i < 4 * inputs; i += 4, w++, u++) {
-        const v = weight[w], z = weight[u], x0 = four[i], x1 = four[i + 1], x2 = four[i + 2], x3 = four[i + 3];
-        a0 += v * x0; a1 += v * x1; a2 += v * x2; a3 += v * x3;
-        b0 += z * x0; b1 += z * x1; b2 += z * x2; b3 += z * x3;
-      }
-      y[t * outputs + o] = a0; y[t1 * outputs + o] = a1; y[t2 * outputs + o] = a2; y[t3 * outputs + o] = a3;
-      y[t * outputs + p] = b0; y[t1 * outputs + p] = b1; y[t2 * outputs + p] = b2; y[t3 * outputs + p] = b3;
-    }
-  }
-  return y;
+  return multiplyInto(x, count, weight, bias, outputs, inputs, floats(count * outputs));
 }
 
-function linear(x, count, { weight, bias, shape: [outputs, inputs] }) {
-  const since = now(), y = multiply(x, count, weight, bias, outputs, inputs);
+function linear(x, count, layer) {
+  const since = now();
+  const [outputs, inputs] = layer.shape;
+  let y;
+  if (activeSimd && activeSimd.has(layer)) {
+    y = floats(count * outputs);
+    if (!activeSimd.linearInto(layer, x, count, y)) {
+      throw new SimdTrapError(new Error("SIMD linearInto returned null after has() check"));
+    }
+  } else {
+    y = multiply(x, count, layer.weight, layer.bias, outputs, inputs);
+  }
   tick("linear", since);
   return y;
 }
@@ -163,16 +167,23 @@ function gelu(x) {
 }
 
 function convolve(x, count, { weight, bias, shape: [outputs, inputs, taps] }) {
-  const since = now(), y = floats(count * outputs), reach = taps >> 1;
-  for (let t = 0; t < count; t++) {
-    const first = Math.max(0, reach - t), end = Math.min(taps, count + reach - t);
-    for (let o = 0; o < outputs; o++) {
-      let sum = bias[o];
-      for (let k = first; k < end; k++) {
-        const row = (t + k - reach) * inputs;
-        for (let i = 0; i < inputs; i++) sum += weight[(o * inputs + i) * taps + k] * x[row + i];
+  const since = now();
+  let y;
+  if (taps === 1) {
+    y = multiplyInto(x, count, weight, bias, outputs, inputs, floats(count * outputs));
+  } else {
+    y = floats(count * outputs);
+    const reach = taps >> 1;
+    for (let t = 0; t < count; t++) {
+      const first = Math.max(0, reach - t), end = Math.min(taps, count + reach - t);
+      for (let o = 0; o < outputs; o++) {
+        let sum = bias[o];
+        for (let k = first; k < end; k++) {
+          const row = (t + k - reach) * inputs;
+          for (let i = 0; i < inputs; i++) sum += weight[(o * inputs + i) * taps + k] * x[row + i];
+        }
+        y[t * outputs + o] = sum;
       }
-      y[t * outputs + o] = sum;
     }
   }
   tick("convolution", since);
@@ -180,39 +191,19 @@ function convolve(x, count, { weight, bias, shape: [outputs, inputs, taps] }) {
 }
 
 function depthwise(x, count, { weight, bias, shape: [channels, , taps] }, dilation = 1) {
-  const since = now(), y = floats(count * channels), reach = taps >> 1;
-  if (dilation === 1) {
-    for (let t = 0; t < count; t++) {
-      const first = Math.max(0, reach - t), end = Math.min(taps, count + reach - t);
-      for (let c = 0; c < channels; c++) {
-        let sum = bias[c];
-        for (let k = first; k < end; k++) sum += weight[c * taps + k] * x[(t + k - reach) * channels + c];
-        y[t * channels + c] = sum;
-      }
-    }
-  } else {
-    for (let t = 0; t < count; t++) {
-      for (let c = 0; c < channels; c++) {
-        let sum = bias[c];
-        for (let k = 0; k < taps; k++) {
-          const pos = t + (k - reach) * dilation;
-          if (pos >= 0 && pos < count) sum += weight[c * taps + k] * x[pos * channels + c];
-        }
-        y[t * channels + c] = sum;
-      }
-    }
-  }
+  const since = now();
+  const y = depthwiseInto(x, count, weight, bias, channels, taps, dilation, floats(count * channels));
   tick("convolution", since);
   return y;
 }
 
-function attention(x, count, block, heads, turn, ropeHalf = false) {
-  const channels = block.out.shape[0], width = channels / heads, half = width >> 1, none = new Float32Array(Math.max(count, width));
+function attention(x, count, block, heads, turn, ropeHalf = false, allowSimdAttn = false) {
+  const channels = block.out.shape[0], width = channels / heads, half = width >> 1;
   const qkv = linear(x, count, block.qkv);
   const since = now(), mixed = floats(count * channels), scale = 1 / Math.sqrt(width);
   const queries = floats(count * width), keys = floats(count * width), values = floats(width * count);
+  const useSimd = Boolean(allowSimdAttn && activeSimd && activeSimd.canAttn(count, width));
   for (let h = 0; h < heads; h++) {
-    const mark = lent.length;
     for (let t = 0; t < count; t++) {
       const q = t * 3 * channels + h * width, k = q + channels, v = k + channels, row = t * width;
       if (ropeHalf) {
@@ -234,19 +225,19 @@ function attention(x, count, block, heads, turn, ropeHalf = false) {
           keys[row + i + 1] = qkv[k + i] * sin + qkv[k + i + 1] * cos;
         }
       }
-      for (let i = 0; i < width; i++) values[i * count + t] = qkv[v + i];
+      if (useSimd) {
+        for (let i = 0; i < width; i++) values[row + i] = qkv[v + i];
+      } else {
+        for (let i = 0; i < width; i++) values[i * count + t] = qkv[v + i];
+      }
     }
-    const share = multiply(queries, count, keys, none, count, width);
-    for (let t = 0; t < count; t++) {
-      const row = t * count;
-      let top = -Infinity, total = 0;
-      for (let j = 0; j < count; j++) top = Math.max(top, share[row + j]);
-      for (let j = 0; j < count; j++) total += share[row + j] = Math.exp((share[row + j] - top) * scale);
-      for (let j = 0; j < count; j++) share[row + j] /= total;
+    if (useSimd) {
+      if (!activeSimd.attnHeadInto(queries, keys, values, count, width, scale, mixed, channels, h * width)) {
+        throw new SimdTrapError(new Error("SIMD attnHeadInto returned false after canAttn() check"));
+      }
+    } else {
+      attentionHeadTiled(queries, keys, values, count, width, scale, mixed, channels, h * width);
     }
-    const mix = multiply(share, count, values, none, width, count);
-    for (let t = 0; t < count; t++) mixed.set(mix.subarray(t * width, (t + 1) * width), t * channels + h * width);
-    giveBack(mark);
   }
   tick("attention", since);
   return linear(mixed, count, block.out);
@@ -257,17 +248,10 @@ function add(x, y) {
   return x;
 }
 
-function transformer(x, count, stack, heads, ropeHalf = false) {
+function transformer(x, count, stack, heads, ropeHalf = false, allowSimdAttn = false) {
   let turn = null;
   if (stack.blocks.some((b) => b.kind !== "convnext")) {
-    const width = stack.norm.weight.length / heads;
-    turn = new Float64Array(count * width);
-    for (let t = 0; t < count; t++) {
-      for (let i = 0; i < width; i += 2) {
-        turn[t * width + i] = Math.cos(t / 10000 ** (i / width));
-        turn[t * width + i + 1] = Math.sin(t / 10000 ** (i / width));
-      }
-    }
+    turn = ropeTable(count, stack.norm.weight.length / heads);
   }
   for (const block of stack.blocks) {
     const mark = lent.length;
@@ -275,7 +259,7 @@ function transformer(x, count, stack, heads, ropeHalf = false) {
       const near = depthwise(x, count, block.depthwise, block.dilation);
       add(x, linear(gelu(linear(normalize(near, count, block.norm), count, block.expand)), count, block.project));
     } else {
-      add(x, attention(normalize(x, count, block.norm1), count, block, heads, turn, ropeHalf));
+      add(x, attention(normalize(x, count, block.norm1), count, block, heads, turn, ropeHalf, allowSimdAttn));
       const near = depthwise(normalize(x, count, block.norm2), count, block.depthwise);
       add(x, linear(gelu(linear(near, count, block.expand)), count, block.project));
     }
@@ -286,76 +270,313 @@ function transformer(x, count, stack, heads, ropeHalf = false) {
 
 const TURNS = {};
 function turns(size) {
-  return TURNS[size] ||= { cos: Float64Array.from({ length: size / 2 }, (_, k) => Math.cos(-2 * Math.PI * k / size)),
-                           sin: Float64Array.from({ length: size / 2 }, (_, k) => Math.sin(-2 * Math.PI * k / size)) };
+  let t = TURNS[size];
+  if (t) return t;
+  const half = size >> 1;
+  const cos = new Float64Array(size), sin = new Float64Array(size), rev = new Int32Array(size);
+  for (let k = 0; k < size; k++) {
+    const a = -2 * Math.PI * k / size;
+    cos[k] = Math.cos(a);
+    sin[k] = Math.sin(a);
+  }
+  for (let i = 1, j = 0; i < size; i++) {
+    let bit = half;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    rev[i] = j;
+  }
+  let oddLog2 = 0;
+  for (let m = size; m > 1; m >>= 1) oddLog2 ^= 1;
+  return (TURNS[size] = { cos, sin, rev, oddLog2 });
 }
 
 function fft(re, im) {
   const size = re.length;
   if (size < 2 || (size & (size - 1)) !== 0) throw new Error(`FFT size must be a power of two >= 2, got ${size}`);
-  const table = turns(size);
-  for (let i = 1, j = 0; i < size; i++) {
-    let bit = size >> 1;
-    for (; j & bit; bit >>= 1) j ^= bit;
-    j ^= bit;
-    if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
+  const { cos: cosT, sin: sinT, rev, oddLog2 } = turns(size);
+  for (let i = 1; i < size; i++) {
+    const j = rev[i];
+    if (i < j) {
+      const tr = re[i]; re[i] = re[j]; re[j] = tr;
+      const ti = im[i]; im[i] = im[j]; im[j] = ti;
+    }
   }
-  for (let span = 2; span <= size; span *= 2) {
-    for (let k = 0; k < span / 2; k++) {
-      const cos = table.cos[k * size / span], sin = table.sin[k * size / span];
+  let span;
+  if (oddLog2) {
+    for (let a = 0; a < size; a += 2) {
+      const b = a + 1;
+      const r0 = re[a], i0 = im[a], r1 = re[b], i1 = im[b];
+      re[a] = r0 + r1; im[a] = i0 + i1;
+      re[b] = r0 - r1; im[b] = i0 - i1;
+    }
+    span = 8;
+  } else {
+    for (let a = 0; a < size; a += 4) {
+      const r0 = re[a], i0 = im[a], r1 = re[a + 1], i1 = im[a + 1];
+      const r2 = re[a + 2], i2 = im[a + 2], r3 = re[a + 3], i3 = im[a + 3];
+      const t0r = r0 + r1, t0i = i0 + i1;
+      const t1r = r0 - r1, t1i = i0 - i1;
+      const t2r = r2 + r3, t2i = i2 + i3;
+      const t3r = r2 - r3, t3i = i2 - i3;
+      re[a] = t0r + t2r;     im[a] = t0i + t2i;
+      re[a + 2] = t0r - t2r; im[a + 2] = t0i - t2i;
+      re[a + 1] = t1r + t3i; im[a + 1] = t1i - t3r;
+      re[a + 3] = t1r - t3i; im[a + 3] = t1i + t3r;
+    }
+    span = 16;
+  }
+  for (; span <= size; span <<= 2) {
+    const q = span >> 2, q2 = q << 1, q3 = q + q2, step = size / span;
+    for (let k = 0; k < q; k++) {
+      const k1 = k * step, k2 = k1 << 1, k3 = k1 + k2;
+      const c1 = cosT[k1], s1 = sinT[k1];
+      const c2 = cosT[k2], s2 = sinT[k2];
+      const c3 = cosT[k3], s3 = sinT[k3];
       for (let a = k; a < size; a += span) {
-        const b = a + span / 2, x = re[b] * cos - im[b] * sin, y = re[b] * sin + im[b] * cos;
-        re[b] = re[a] - x; im[b] = im[a] - y;
-        re[a] += x; im[a] += y;
+        const i1 = a + q, i2 = a + q2, i3 = a + q3;
+        const r0 = re[a], i0 = im[a];
+        const r1 = re[i1], im1 = im[i1];
+        const r2 = re[i2], im2 = im[i2];
+        const r3 = re[i3], im3 = im[i3];
+        const z1r = r1 * c2 - im1 * s2, z1i = r1 * s2 + im1 * c2;
+        const z2r = r2 * c1 - im2 * s1, z2i = r2 * s1 + im2 * c1;
+        const z3r = r3 * c3 - im3 * s3, z3i = r3 * s3 + im3 * c3;
+        const t0r = r0 + z1r, t0i = i0 + z1i;
+        const t1r = r0 - z1r, t1i = i0 - z1i;
+        const t2r = z2r + z3r, t2i = z2i + z3i;
+        const t3r = z2r - z3r, t3i = z2i - z3i;
+        re[a] = t0r + t2r;  im[a] = t0i + t2i;
+        re[i2] = t0r - t2r; im[i2] = t0i - t2i;
+        re[i1] = t1r + t3i; im[i1] = t1i - t3r;
+        re[i3] = t1r - t3i; im[i3] = t1i + t3r;
       }
     }
   }
+}
+
+const FILTER_WINDOWS = new Map();
+function filterWindowTable(length, pad) {
+  const key = `${length}:${pad}`;
+  let entry = FILTER_WINDOWS.get(key);
+  if (entry) return entry;
+  const size = length * pad, margin = (size - length) / 2;
+  const window = new Float64Array(size), winSq = new Float64Array(size), winNorm = new Float64Array(size);
+  for (let n = margin; n < margin + length; n++) {
+    const w = 0.5 - 0.5 * Math.cos(2 * Math.PI * (n - margin) / length);
+    window[n] = w;
+    winSq[n] = w * w;
+    winNorm[n] = w / size;
+  }
+  entry = { size, half: size / 2, margin, marginEnd: margin + length, window, winSq, winNorm };
+  FILTER_WINDOWS.set(key, entry);
+  return entry;
+}
+
+const FIR_WINDOWS = new Map();
+function firWindowTable(subHop) {
+  let w = FIR_WINDOWS.get(subHop);
+  if (w) return w;
+  const win = 2 * subHop;
+  w = Float64Array.from({ length: win }, (_, n) => 0.5 - 0.5 * Math.cos(2 * Math.PI * n / win));
+  FIR_WINDOWS.set(subHop, w);
+  return w;
+}
+
+const FIR_TAPERS = new Map();
+function firTaperTable(L) {
+  let taper = FIR_TAPERS.get(L);
+  if (taper) return taper;
+  const edge = Math.min(16, Math.floor(L / 8));
+  taper = Float64Array.from({ length: L }, (_, i) => {
+    if (i < edge) return 0.5 * (1 - Math.cos(Math.PI * (i + 0.5) / edge));
+    if (i >= L - edge) return 0.5 * (1 - Math.cos(Math.PI * (L - 1 - i + 0.5) / edge));
+    return 1;
+  });
+  FIR_TAPERS.set(L, taper);
+  return taper;
+}
+
+const SPECTRAL_TABLES = new Map();
+function spectralTable(D) {
+  let entry = SPECTRAL_TABLES.get(D);
+  if (entry) return entry;
+  const bins = D / 2 + 1, anti = (3 * D) / 4, qtr = D / 4, half = D / 2, L = 2 * anti + 1;
+  const taperNorm = new Float64Array(L), wrapIdx = new Int32Array(L);
+  for (let i = 0; i < L; i++) {
+    const n = i - anti, an = Math.abs(n);
+    const tp = an <= qtr ? 1 : 0.5 + 0.5 * Math.cos(Math.PI * (an - qtr) / half);
+    taperNorm[i] = tp / D;
+    wrapIdx[i] = ((n % D) + D) % D;
+  }
+  const hermW = new Float64Array(bins);
+  for (let k = 0; k < bins; k++) hermW[k] = (k === 0 || k === bins - 1) ? 1 / D : 2 / D;
+  entry = { bins, anti, L, taperNorm, wrapIdx, hermW };
+  SPECTRAL_TABLES.set(D, entry);
+  return entry;
+}
+
+const VOCOS_MASKS = new Map();
+function vocosMaskTable(bandK) {
+  let mask = VOCOS_MASKS.get(bandK);
+  if (mask) return mask;
+  mask = new Float64Array(bandK).fill(1);
+  mask[0] = 0.25; mask[1] = 0.75; mask[bandK - 2] = 0.75; mask[bandK - 1] = 0.25;
+  VOCOS_MASKS.set(bandK, mask);
+  return mask;
+}
+
+const CEP_BASES = new Map();
+function cepBasisTable(D, order) {
+  const key = `${D}:${order}`;
+  let entry = CEP_BASES.get(key);
+  if (entry) return entry;
+  const bins = D / 2 + 1;
+  const cosB = new Float64Array(order * bins), sinMinB = new Float64Array(order * bins), sinFreeB = new Float64Array(order * bins);
+  for (let qi = 0; qi < order; qi++) {
+    const q = qi + 1, lq = 1 / (1 + q / 4), rq = 1 / (1 + q / 16);
+    for (let k = 0; k < bins; k++) {
+      const ang = (2 * Math.PI * q * k) / D;
+      cosB[qi * bins + k] = lq * Math.cos(ang);
+      sinMinB[qi * bins + k] = (k === 0 || k === bins - 1) ? 0 : -lq * Math.sin(ang);
+      sinFreeB[qi * bins + k] = (k === 0 || k === bins - 1) ? 0 : rq * Math.sin(ang);
+    }
+  }
+  entry = { cosB, sinMinB, sinFreeB };
+  CEP_BASES.set(key, entry);
+  return entry;
 }
 
 // Each window of `length` samples is zero-padded to `length * pad` points (config.filter_pad: linear instead of
 // circular convolution inside the window, as torch.stft with n_fft > win_length). With `mix` = { aperiodic, pulse,
 // noise }, the source and the aperiodic stream are mixed bin by bin (gains over the padded bins) before the response.
 function filtered(source, length, hop, frames, cepstrum, pad = 1, mix = null) {
-  const since = now(), size = length * pad, half = size / 2, margin = (size - length) / 2;
-  const window = Float64Array.from({ length: size }, (_, n) =>
-    n >= margin && n < margin + length ? 0.5 - 0.5 * Math.cos(2 * Math.PI * (n - margin) / length) : 0);
-  const re = new Float64Array(size), im = new Float64Array(size), cr = new Float64Array(size), ci = new Float64Array(size);
-  const ar = mix ? new Float64Array(size) : null, ai = mix ? new Float64Array(size) : null;
+  const since = now();
+  const { size, half, margin, marginEnd, window, winSq, winNorm } = filterWindowTable(length, pad);
+  const re = new Float64Array(size), im = new Float64Array(size);
   const sum = new Float64Array(frames * hop + size), weight = new Float64Array(sum.length);
-  for (let f = 0; f < frames; f++) {
-    const first = f * hop - half;
-    for (let n = 0; n < size; n++) {
-      const at = first + n;
-      re[n] = at >= 0 && at < source.length ? source[at] * window[n] : 0;
-      im[n] = 0;
-    }
-    fft(re, im);
-    if (mix) {
-      for (let n = 0; n < size; n++) {
-        const at = first + n;
-        ar[n] = at >= 0 && at < mix.aperiodic.length ? mix.aperiodic[at] * window[n] : 0;
-        ai[n] = 0;
+  if (!mix) {
+    const zRe = new Float64Array(size), zIm = new Float64Array(size);
+    let f = 0;
+    for (; f + 1 < frames; f += 2) {
+      // Frame f: pack windowed source (re) and cepstrum (im) into one forward FFT.
+      re.fill(0); im.fill(0);
+      const first1 = f * hop - half;
+      for (let n = margin; n < marginEnd; n++) {
+        const at = first1 + n;
+        if (at >= 0 && at < source.length) re[n] = source[at] * window[n];
       }
+      cepstrum(f, im);
+      fft(re, im);
+      zRe[0] = re[0] * Math.exp(Math.min(Math.max(im[0], -14), 6));
+      zRe[half] = re[half] * Math.exp(Math.min(Math.max(im[half], -14), 6));
+      for (let k = 1; k < half; k++) {
+        const nk = size - k;
+        const rk = re[k], ik = im[k], rnk = re[nk], ink = im[nk];
+        const a = 0.5 * (rk + rnk), b = 0.5 * (ik - ink);
+        const cRe = 0.5 * (ik + ink), cIm = 0.5 * (rnk - rk);
+        const gain = Math.exp(Math.min(Math.max(cRe, -14), 6));
+        const cos = gain * Math.cos(cIm), sin = gain * Math.sin(cIm);
+        const pr = a * cos - b * sin, pi = -(a * sin + b * cos);
+        zRe[k] = pr; zIm[k] = pi;
+        zRe[nk] = pr; zIm[nk] = -pi;
+      }
+
+      // Frame f + 1: combine Y2 as Z = Y1 + i * Y2 for a single paired complex IFFT.
+      re.fill(0); im.fill(0);
+      const first2 = (f + 1) * hop - half;
+      for (let n = margin; n < marginEnd; n++) {
+        const at = first2 + n;
+        if (at >= 0 && at < source.length) re[n] = source[at] * window[n];
+      }
+      cepstrum(f + 1, im);
+      fft(re, im);
+      zIm[0] = re[0] * Math.exp(Math.min(Math.max(im[0], -14), 6));
+      zIm[half] = re[half] * Math.exp(Math.min(Math.max(im[half], -14), 6));
+      for (let k = 1; k < half; k++) {
+        const nk = size - k;
+        const rk = re[k], ik = im[k], rnk = re[nk], ink = im[nk];
+        const a = 0.5 * (rk + rnk), b = 0.5 * (ik - ink);
+        const cRe = 0.5 * (ik + ink), cIm = 0.5 * (rnk - rk);
+        const gain = Math.exp(Math.min(Math.max(cRe, -14), 6));
+        const cos = gain * Math.cos(cIm), sin = gain * Math.sin(cIm);
+        const pr = a * cos - b * sin, pi = -(a * sin + b * cos);
+        zRe[k] -= pi; zIm[k] += pr;
+        zRe[nk] += pi; zIm[nk] += pr;
+      }
+
+      fft(zRe, zIm);
+      const o1 = f * hop, o2 = o1 + hop;
+      for (let n = margin; n < marginEnd; n++) {
+        sum[o1 + n] += zRe[n] * winNorm[n];
+        weight[o1 + n] += winSq[n];
+      }
+      for (let n = margin; n < marginEnd; n++) {
+        sum[o2 + n] += zIm[n] * winNorm[n];
+        weight[o2 + n] += winSq[n];
+      }
+    }
+    if (f < frames) {
+      re.fill(0); im.fill(0);
+      const first = f * hop - half;
+      for (let n = margin; n < marginEnd; n++) {
+        const at = first + n;
+        if (at >= 0 && at < source.length) re[n] = source[at] * window[n];
+      }
+      cepstrum(f, im);
+      fft(re, im);
+      re[0] = re[0] * Math.exp(Math.min(Math.max(im[0], -14), 6)); im[0] = 0;
+      re[half] = re[half] * Math.exp(Math.min(Math.max(im[half], -14), 6)); im[half] = 0;
+      for (let k = 1; k < half; k++) {
+        const nk = size - k;
+        const rk = re[k], ik = im[k], rnk = re[nk], ink = im[nk];
+        const a = 0.5 * (rk + rnk), b = 0.5 * (ik - ink);
+        const cRe = 0.5 * (ik + ink), cIm = 0.5 * (rnk - rk);
+        const gain = Math.exp(Math.min(Math.max(cRe, -14), 6));
+        const cos = gain * Math.cos(cIm), sin = gain * Math.sin(cIm);
+        const pr = a * cos - b * sin, pi = -(a * sin + b * cos);
+        re[k] = pr; im[k] = pi;
+        re[nk] = pr; im[nk] = -pi;
+      }
+      fft(re, im);
+      const o = f * hop;
+      for (let n = margin; n < marginEnd; n++) {
+        sum[o + n] += re[n] * winNorm[n];
+        weight[o + n] += winSq[n];
+      }
+    }
+  } else {
+    const cr = new Float64Array(size), ci = new Float64Array(size);
+    const ar = new Float64Array(size), ai = new Float64Array(size);
+    for (let f = 0; f < frames; f++) {
+      const first = f * hop - half;
+      re.fill(0); im.fill(0); ar.fill(0); ai.fill(0);
+      for (let n = margin; n < marginEnd; n++) {
+        const at = first + n;
+        if (at >= 0 && at < source.length) re[n] = source[at] * window[n];
+        if (at >= 0 && at < mix.aperiodic.length) ar[n] = mix.aperiodic[at] * window[n];
+      }
+      fft(re, im);
       fft(ar, ai);
       for (let k = 0; k <= half; k++) {
         re[k] = re[k] * mix.pulse[k] + ar[k] * mix.noise[k];
         im[k] = im[k] * mix.pulse[k] + ai[k] * mix.noise[k];
       }
-    }
-    cr.fill(0); ci.fill(0);
-    cepstrum(f, cr);
-    fft(cr, ci);
-    for (let k = 0; k <= half; k++) {
-      const gain = Math.exp(Math.min(Math.max(cr[k], -14), 6));
-      const cos = gain * Math.cos(ci[k]), sin = gain * Math.sin(ci[k]), a = re[k], b = im[k];
-      re[k] = a * cos - b * sin;
-      im[k] = -(a * sin + b * cos);
-      if (k > 0 && k < half) { re[size - k] = re[k]; im[size - k] = -im[k]; }
-    }
-    fft(re, im);
-    for (let n = 0; n < size; n++) {
-      sum[f * hop + n] += re[n] / size * window[n];
-      weight[f * hop + n] += window[n] * window[n];
+      cr.fill(0); ci.fill(0);
+      cepstrum(f, cr);
+      fft(cr, ci);
+      for (let k = 0; k <= half; k++) {
+        const gain = Math.exp(Math.min(Math.max(cr[k], -14), 6));
+        const cos = gain * Math.cos(ci[k]), sin = gain * Math.sin(ci[k]), a = re[k], b = im[k];
+        re[k] = a * cos - b * sin;
+        im[k] = -(a * sin + b * cos);
+        if (k > 0 && k < half) { re[size - k] = re[k]; im[size - k] = -im[k]; }
+      }
+      fft(re, im);
+      const o = f * hop;
+      for (let n = margin; n < marginEnd; n++) {
+        sum[o + n] += re[n] * winNorm[n];
+        weight[o + n] += winSq[n];
+      }
     }
   }
   const out = new Float32Array(source.length);
@@ -440,6 +661,9 @@ export class TinyVoca {
       throw new Error("harmonic_fir_taps cannot be combined with spectral-FIR harmonic modes");
     }
     this.voices = c.speakers;
+    this.voiceSpeeds = Array.isArray(c.voice_speeds) && c.voice_speeds.length === this.voices.length
+      ? c.voice_speeds.map((s) => Number(s))
+      : this.voices.map(() => 1.0);
     this.symbols = Object.entries(settings.vocab).sort((a, b) => a[1] - b[1]).map(([symbol]) => symbol);
     this.isVowel = this.symbols.map((symbol) => VOWELS.includes(symbol));
     this.isPause = this.symbols.map((symbol) => PAUSES.includes(symbol));
@@ -496,13 +720,75 @@ export class TinyVoca {
     this.acousticStack = stack("acoustic_stack", c.acoustic_layers, c.acoustic_blocks);
     this.harmonic = layer("vocoder.harmonic");
     this.noise = layer("vocoder.noise");
+
+    // B1: accelerate downstream frame-level GEMMs in fixed-arena WASM SIMD128 (if initSimd() succeeded).
+    // Encoder, duration predictor, bridge, and prosody_head run in JS f64 (keeping duration decisions
+    // 100% anchored to JS f64; prosody_head consumes SIMD prosody_stack activations).
+    const simdLayers = [this.framePosition, this.prosodyProjection, this.harmonic, this.noise];
+    let hasDownstreamAttn = false;
+    for (const st of [this.prosodyStack, this.acousticStack]) {
+      for (const blk of st.blocks) {
+        if (blk.kind === "attn") {
+          simdLayers.push(blk.qkv, blk.out);
+          hasDownstreamAttn = true;
+        }
+        simdLayers.push(blk.expand, blk.project);
+      }
+    }
+    const fHeads = c.frame_heads || c.heads;
+    this._simd = createSimdBackend(simdLayers, {
+      maxAttnCount: 1536,
+      maxAttnWidth: hasDownstreamAttn ? fc / fHeads : 0,
+      vocoderConfig: c,
+    });
+  }
+
+  get simdActive() {
+    return Boolean(this._simd && isSimdReady());
   }
 
   synthesize(ids, stress, { voice = 0, speed = 1, pitchShift = 0, pitchRange = 1, spPauseThreshold = 0.5, seed = 0, noise = null } = {}) {
+    // Capture & coerce caller options ONCE before invoking WASM so caller getter errors propagate untouched
+    // and trap replay reuses identical numeric parameters + seed + noise.
+    const captured = {
+      voice: typeof voice === "string" ? this.voices.indexOf(voice) : Number(voice),
+      speed: Number(speed),
+      pitchShift: Number(pitchShift),
+      pitchRange: Number(pitchRange),
+      spPauseThreshold: Number(spPauseThreshold),
+      seed: Number(seed),
+      noise,
+    };
+    const backend = this.simdActive ? this._simd : null;
+    if (backend) {
+      try {
+        const res = this._synthesizeImpl(ids, stress, captured, backend);
+        // Guard against a miscompiling WASM engine producing non-finite samples.
+        for (let i = 0; i < res.audio.length; i++) {
+          if (!Number.isFinite(res.audio[i])) throw new SimdTrapError(new RangeError("non-finite SIMD output"));
+        }
+        return res;
+      } catch (err) {
+        if (err instanceof SimdTrapError) {
+          const replay = this._synthesizeImpl(ids, stress, captured, null);
+          // Only disable SIMD globally if pure JS produces finite output (i.e. fault was SIMD, not NaN caller input).
+          const callerNanFault = err.cause instanceof RangeError && !replay.audio.every(Number.isFinite);
+          if (!callerNanFault) {
+            this._simd = null;
+            disableSimd();
+          }
+          return replay;
+        }
+        throw err;
+      }
+    }
+    return this._synthesizeImpl(ids, stress, captured, null);
+  }
+
+  _synthesizeImpl(ids, stress, { voice, speed, pitchShift, pitchRange, spPauseThreshold, seed, noise }, simdBackend) {
     const c = this.config, width = c.channels, fc = c.frame_channels || width, fHeads = c.frame_heads || c.heads;
     const ropeHalf = c.rope_layout === "half", count = ids.length;
-    if (typeof voice === "string") voice = this.voices.indexOf(voice);
-    if (count < 1 || count > c.max_tokens || stress.length !== count || !(voice >= 0 && voice < this.voices.length)) {
+    if (count < 1 || count > c.max_tokens || stress.length !== count || !Number.isInteger(voice) || !(voice >= 0 && voice < this.voices.length)) {
       throw new Error("expected 1 to max_tokens phoneme ids, as many stress values, and a known voice");
     }
     for (let n = 0; n < count; n++) {
@@ -516,6 +802,7 @@ export class TinyVoca {
 
     lent = [];
     spare = new Map();
+    activeSimd = simdBackend;
     try {
       let x = new Float32Array(count * width);
       for (let n = 0; n < count; n++) {
@@ -538,11 +825,12 @@ export class TinyVoca {
         : Math.fround(Math.log(spPauseThreshold / (1 - spPauseThreshold)));
       const durations = new Int32Array(count);
       let frames = 0;
+      const effSpeed = clamp(speed * (this.voiceSpeeds[voice] || 1.0), 0.25, 4.0);
       for (let n = 0; n < count; n++) {
         const length = Math.fround(Math.expm1(clamp(x[2 * n], 0, Math.fround(Math.log1p(400)))));
         const threshold = ids[n] === this.spId ? spLogit : 0;
         const present = !this.isPause[ids[n]] || x[2 * n + 1] > threshold;
-        frames += durations[n] = present ? Math.max(roundEven(Math.fround(length / Math.fround(speed))), 1) : 0;
+        frames += durations[n] = present ? Math.max(roundEven(Math.fround(length / Math.fround(effSpeed))), 1) : 0;
       }
       if (!(frames >= 1 && frames <= c.max_frames)) throw new Error("the utterance is too long or empty: split the text");
 
@@ -559,7 +847,7 @@ export class TinyVoca {
         for (let i = 0; i < fc; i++) x[t * fc + i] += source[owner[t] * fc + i] + this.frameVoices[voice * fc + i];
       }
 
-      const melody = transformer(x, frames, this.prosodyStack, fHeads, ropeHalf);
+      const melody = transformer(x, frames, this.prosodyStack, fHeads, ropeHalf, true);
       const prosody = linear(melody, frames, this.prosodyHead);
       let voicedSum = 0, voicedCount = 0;
       for (let t = 0; t < frames; t++) {
@@ -573,55 +861,147 @@ export class TinyVoca {
         f0[t] = clamp(c.pitch_reference_hz * Math.exp(pitch + pitchShift), c.f0_min, c.f0_max);
       }
 
-      const acoustic = transformer(add(linear(told, frames, this.prosodyProjection), melody), frames, this.acousticStack, fHeads, ropeHalf);
+      const acoustic = transformer(add(linear(told, frames, this.prosodyProjection), melody), frames, this.acousticStack, fHeads, ropeHalf, true);
 
       const h = linear(acoustic, frames, this.harmonic), g = linear(acoustic, frames, this.noise);
-      const audio = vocode(c, h, g, f0, frames, noise || gaussianNoise(frames * c.hop, seed), voice);
+      const samples = frames * c.hop;
+      if (noise && noise.length < samples) {
+        throw new RangeError(`noise length too short: got ${noise.length}, expected >= ${samples}`);
+      }
+      const audio = vocode(c, h, g, f0, frames, noise || gaussianNoise(samples, seed), voice);
       return { audio, durations, f0 };
     } finally {
+      activeSimd = null;
       lent = [];
       spare = new Map();
     }
   }
 }
 
-function filteredFir(source, subHop, nFft, subFrames, anti, fillFir, mix = null) {
-  const since = now(), win = 2 * subHop, half = nFft / 2;
-  const window = Float64Array.from({ length: win }, (_, n) => 0.5 - 0.5 * Math.cos(2 * Math.PI * n / win));
-  const re = new Float64Array(nFft), im = new Float64Array(nFft), hr = new Float64Array(nFft), hi = new Float64Array(nFft);
-  const ar = mix ? new Float64Array(nFft) : null, ai = mix ? new Float64Array(nFft) : null;
+function filteredFir(source, subHop, nFft, subFrames, anti, fillFir, mix = null, pairFillFir = null) {
+  const since = now(), win = 2 * subHop, half = nFft / 2, invN = 1 / nFft;
+  const window = firWindowTable(subHop);
+  const re = new Float64Array(nFft), im = new Float64Array(nFft);
   const sum = new Float64Array((subFrames - 1) * subHop + nFft);
-  for (let f = 0; f < subFrames; f++) {
-    const first = f * subHop - subHop;
-    re.fill(0); im.fill(0);
-    for (let n = 0; n < win; n++) {
-      const at = first + n;
-      re[n] = at >= 0 && at < source.length ? source[at] * window[n] : 0;
+  if (!mix) {
+    const zRe = new Float64Array(nFft), zIm = new Float64Array(nFft);
+    const fir2 = pairFillFir ? new Float64Array(nFft) : null;
+    let f = 0;
+    for (; f + 1 < subFrames; f += 2) {
+      // Frame f: pack windowed source (re) and FIR impulse (im) into one forward FFT.
+      re.fill(0); im.fill(0);
+      const first1 = f * subHop - subHop;
+      for (let n = 0; n < win; n++) {
+        const at = first1 + n;
+        if (at >= 0 && at < source.length) re[n] = source[at] * window[n];
+      }
+      if (pairFillFir) {
+        fir2.fill(0);
+        pairFillFir(f, im, fir2);
+      } else {
+        fillFir(f, im);
+      }
+      fft(re, im);
+      zRe[0] = re[0] * im[0];
+      zRe[half] = re[half] * im[half];
+      for (let k = 1; k < half; k++) {
+        const nk = nFft - k;
+        const rk = re[k], ik = im[k], rnk = re[nk], ink = im[nk];
+        const a = 0.5 * (rk + rnk), b = 0.5 * (ik - ink);
+        const c = 0.5 * (ik + ink), d = 0.5 * (rnk - rk);
+        const pr = a * c - b * d, pi = -(a * d + b * c);
+        zRe[k] = pr; zIm[k] = pi;
+        zRe[nk] = pr; zIm[nk] = -pi;
+      }
+
+      // Frame f + 1: pack windowed source (re) and FIR2 (im2), then combine Z = Y1 + i * Y2.
+      re.fill(0);
+      const first2 = (f + 1) * subHop - subHop;
+      for (let n = 0; n < win; n++) {
+        const at = first2 + n;
+        if (at >= 0 && at < source.length) re[n] = source[at] * window[n];
+      }
+      const im2 = pairFillFir ? fir2 : im;
+      if (!pairFillFir) {
+        im.fill(0);
+        fillFir(f + 1, im);
+      }
+      fft(re, im2);
+      zIm[0] = re[0] * im2[0];
+      zIm[half] = re[half] * im2[half];
+      for (let k = 1; k < half; k++) {
+        const nk = nFft - k;
+        const rk = re[k], ik = im2[k], rnk = re[nk], ink = im2[nk];
+        const a = 0.5 * (rk + rnk), b = 0.5 * (ik - ink);
+        const c = 0.5 * (ik + ink), d = 0.5 * (rnk - rk);
+        const pr = a * c - b * d, pi = -(a * d + b * c);
+        zRe[k] -= pi; zIm[k] += pr;
+        zRe[nk] += pi; zIm[nk] += pr;
+      }
+
+      fft(zRe, zIm);
+      const o1 = f * subHop, o2 = o1 + subHop;
+      for (let n = 0; n < nFft; n++) sum[o1 + n] += zRe[n] * invN;
+      for (let n = 0; n < nFft; n++) sum[o2 + n] += zIm[n] * invN;
     }
-    fft(re, im);
-    if (mix) {
+    if (f < subFrames) {
+      re.fill(0); im.fill(0);
+      const first = f * subHop - subHop;
+      for (let n = 0; n < win; n++) {
+        const at = first + n;
+        if (at >= 0 && at < source.length) re[n] = source[at] * window[n];
+      }
+      fillFir(f, im);
+      fft(re, im);
+      re[0] = re[0] * im[0]; im[0] = 0;
+      re[half] = re[half] * im[half]; im[half] = 0;
+      for (let k = 1; k < half; k++) {
+        const nk = nFft - k;
+        const rk = re[k], ik = im[k], rnk = re[nk], ink = im[nk];
+        const a = 0.5 * (rk + rnk), b = 0.5 * (ik - ink);
+        const c = 0.5 * (ik + ink), d = 0.5 * (rnk - rk);
+        const pr = a * c - b * d, pi = -(a * d + b * c);
+        re[k] = pr; im[k] = pi;
+        re[nk] = pr; im[nk] = -pi;
+      }
+      fft(re, im);
+      const o = f * subHop;
+      for (let n = 0; n < nFft; n++) sum[o + n] += re[n] * invN;
+    }
+  } else {
+    const hr = new Float64Array(nFft), hi = new Float64Array(nFft);
+    const ar = new Float64Array(nFft), ai = new Float64Array(nFft);
+    for (let f = 0; f < subFrames; f++) {
+      const first = f * subHop - subHop;
+      re.fill(0); im.fill(0);
+      for (let n = 0; n < win; n++) {
+        const at = first + n;
+        if (at >= 0 && at < source.length) re[n] = source[at] * window[n];
+      }
+      fft(re, im);
       ar.fill(0); ai.fill(0);
       for (let n = 0; n < win; n++) {
         const at = first + n;
-        ar[n] = at >= 0 && at < mix.aperiodic.length ? mix.aperiodic[at] * window[n] : 0;
+        if (at >= 0 && at < mix.aperiodic.length) ar[n] = mix.aperiodic[at] * window[n];
       }
       fft(ar, ai);
       for (let k = 0; k <= half; k++) {
         re[k] = re[k] * mix.pulse[k] + ar[k] * mix.noise[k];
         im[k] = im[k] * mix.pulse[k] + ai[k] * mix.noise[k];
       }
+      hr.fill(0); hi.fill(0);
+      fillFir(f, hr);
+      fft(hr, hi);
+      for (let k = 0; k <= half; k++) {
+        const a = re[k], b = im[k], c = hr[k], d = hi[k];
+        re[k] = a * c - b * d;
+        im[k] = -(a * d + b * c);
+        if (k > 0 && k < half) { re[nFft - k] = re[k]; im[nFft - k] = -im[k]; }
+      }
+      fft(re, im);
+      const o = f * subHop;
+      for (let n = 0; n < nFft; n++) sum[o + n] += re[n] * invN;
     }
-    hr.fill(0); hi.fill(0);
-    fillFir(f, hr);
-    fft(hr, hi);
-    for (let k = 0; k <= half; k++) {
-      const a = re[k], b = im[k], c = hr[k], d = hi[k];
-      re[k] = a * c - b * d;
-      im[k] = -(a * d + b * c);
-      if (k > 0 && k < half) { re[nFft - k] = re[k]; im[nFft - k] = -im[k]; }
-    }
-    fft(re, im);
-    for (let n = 0; n < nFft; n++) sum[f * subHop + n] += re[n] / nFft;
   }
   const out = new Float32Array(source.length), crop = subHop + anti;
   for (let n = 0; n < out.length; n++) out[n] = sum[n + crop];
@@ -656,36 +1036,29 @@ export function vocode(c, h, g, f0, frames, noise, voice = 0) {
   if (c.harmonic_fir_taps > 0 && hasSpectralMode) {
     throw new Error("harmonic_fir_taps cannot be combined with spectral-FIR harmonic modes");
   }
+  if (activeSimd && activeSimd.canVocode(c)) {
+    const since = now();
+    const out = activeSimd.vocodeFilters(c, h, g, pulses, noise.subarray(0, samples), frames);
+    tick("filters", since);
+    return out;
+  }
   let voicedPart;
   if (c.harmonic_fir_taps > 0) {
     if (mix) throw new Error("aperiodicity cannot be combined with harmonic_fir_taps");
     const L = c.harmonic_fir_taps, anti = c.harmonic_fir_anti ?? 96;
-    const edge = Math.min(16, Math.floor(L / 8));
-    const taper = Float64Array.from({ length: L }, (_, i) => {
-      if (i < edge) return 0.5 * (1 - Math.cos(Math.PI * (i + 0.5) / edge));
-      if (i >= L - edge) return 0.5 * (1 - Math.cos(Math.PI * (L - 1 - i + 0.5) / edge));
-      return 1;
-    });
+    const taper = firTaperTable(L);
     voicedPart = filteredFir(pulses, c.synth_hop, hSize, hSteps * frames + 1, anti, (f, fir) => {
       const sub = Math.min(f, hSteps * frames - 1), here = Math.floor(sub / hSteps), next = Math.min(Math.floor((sub + 1) / hSteps), frames - 1);
       for (let i = 0; i < L; i++) fir[i] = 0.5 * (h[here * L + i] + h[next * L + i]) * taper[i];
     });
   } else if (hasSpectralMode) {
     if (mix) throw new Error("aperiodicity cannot be combined with spectral-FIR harmonic modes");
-    const D = c.synth_fft, bins = D / 2 + 1, convFft = c.harmonic_conv_fft || 2 * D;
+    const D = c.synth_fft, convFft = c.harmonic_conv_fft || 2 * D;
     if (D < 64 || (D & (D - 1)) !== 0 || D % 4 !== 0) throw new Error(`invalid synth_fft for spectral-FIR: ${D}`);
-    const anti = (3 * D) / 4, qtr = D / 4, half = D / 2, L = 2 * anti + 1;
+    const { bins, anti, L, taperNorm, wrapIdx, hermW } = spectralTable(D);
     if (convFft < 2 * D || (convFft & (convFft - 1)) !== 0 || 2 * c.synth_hop + L - 1 > convFft) {
       throw new Error(`invalid harmonic_conv_fft for spectral-FIR: ${convFft}`);
     }
-    const taper = new Float64Array(L), wrapIdx = new Int32Array(L);
-    for (let i = 0; i < L; i++) {
-      const n = i - anti, an = Math.abs(n);
-      taper[i] = an <= qtr ? 1 : 0.5 + 0.5 * Math.cos(Math.PI * (an - qtr) / half);
-      wrapIdx[i] = ((n % D) + D) % D;
-    }
-    const hermW = new Float64Array(bins);
-    for (let k = 0; k < bins; k++) hermW[k] = (k === 0 || k === bins - 1) ? 1 / D : 2 / D;
     const mBuf = new Float64Array(bins), phiBuf = new Float64Array(bins), rawMag = new Float64Array(bins);
     const qRe = new Float64Array(D), qIm = new Float64Array(D);
 
@@ -703,26 +1076,16 @@ export function vocode(c, h, g, f0, frames, noise, voice = 0) {
           throw new Error(`vocos_band out of range: [${lo}, ${hi}]`);
         }
         bandK = hi - lo + 1;
-        mask = new Float64Array(bandK).fill(1);
-        mask[0] = 0.25; mask[1] = 0.75; mask[bandK - 2] = 0.75; mask[bandK - 1] = 0.25;
+        mask = vocosMaskTable(bandK);
         uEnd = bEnd + hSteps * bandK;
         hw = uEnd + hSteps * bandK;
       }
       if (h.length !== frames * hw) throw new Error(`${c.harmonic_mode} head width mismatch: got ${h.length}, expected ${frames * hw}`);
-      const cosB = new Float64Array(order * bins), sinMinB = new Float64Array(order * bins), sinFreeB = new Float64Array(order * bins);
-      for (let qi = 0; qi < order; qi++) {
-        const q = qi + 1, lq = 1 / (1 + q / 4), rq = 1 / (1 + q / 16);
-        for (let k = 0; k < bins; k++) {
-          const ang = (2 * Math.PI * q * k) / D;
-          cosB[qi * bins + k] = lq * Math.cos(ang);
-          sinMinB[qi * bins + k] = (k === 0 || k === bins - 1) ? 0 : -lq * Math.sin(ang);
-          sinFreeB[qi * bins + k] = (k === 0 || k === bins - 1) ? 0 : rq * Math.sin(ang);
-        }
-      }
+      const { cosB, sinMinB, sinFreeB } = cepBasisTable(D, order);
+      const phiFree = new Float64Array(bins);
       modeSetup = (sub, here, next, alpha) => {
         const offH = here * hw, offN = next * hw, j = sub % hSteps;
-        mBuf.fill(0); phiBuf.fill(0);
-        const phiFree = new Float64Array(bins);
+        mBuf.fill(0); phiBuf.fill(0); phiFree.fill(0);
         for (let qi = 0; qi < order; qi++) {
           const cv = (1 - alpha) * h[offH + qi] + alpha * h[offN + qi];
           const dv = (1 - alpha) * h[offH + order + qi] + alpha * h[offN + order + qi];
@@ -759,8 +1122,7 @@ export function vocode(c, h, g, f0, frames, noise, voice = 0) {
       const bandK = hi - lo + 1;
       const pEnd = bins + (bins - 2), bEnd = pEnd + 1 + hSteps, uEnd = bEnd + hSteps * bandK, hw = uEnd + hSteps * bandK;
       if (h.length !== frames * hw) throw new Error(`pulse_vocos head width mismatch: got ${h.length}, expected ${frames * hw}`);
-      const mask = new Float64Array(bandK).fill(1);
-      mask[0] = 0.25; mask[1] = 0.75; mask[bandK - 2] = 0.75; mask[bandK - 1] = 0.25;
+      const mask = vocosMaskTable(bandK);
       modeSetup = (sub, here, next, alpha) => {
         const offH = here * hw, offN = next * hw, j = sub % hSteps;
         for (let k = 0; k < bins; k++) mBuf[k] = (1 - alpha) * h[offH + k] + alpha * h[offN + k];
@@ -778,9 +1140,10 @@ export function vocode(c, h, g, f0, frames, noise, voice = 0) {
       };
     }
 
-    voicedPart = filteredFir(pulses, c.synth_hop, convFft, hSteps * frames + 1, anti, (f, fir) => {
-      const sub = Math.min(f, hSteps * frames - 1), here = Math.floor(sub / hSteps);
-      const next = Math.min(here + 1, frames - 1), alpha = (sub % hSteps) / hSteps;
+    const totalSub = hSteps * frames;
+    const fillSpectrum = (f, intoImag) => {
+      const sub = f < totalSub ? f : totalSub - 1, here = Math.floor(sub / hSteps);
+      const next = here + 1 < frames ? here + 1 : frames - 1, alpha = (sub % hSteps) / hSteps;
       const gS = modeSetup(sub, here, next, alpha);
       let rmsSq = 0;
       for (let k = 0; k < bins; k++) {
@@ -789,16 +1152,44 @@ export function vocode(c, h, g, f0, frames, noise, voice = 0) {
         rmsSq += r * r * hermW[k];
       }
       const scale = Math.exp(gS) / Math.sqrt(Math.max(rmsSq, 1e-12));
-      qRe.fill(0); qIm.fill(0);
-      for (let k = 0; k < bins; k++) {
-        const mag = scale * rawMag[k];
-        const hr = mag * Math.cos(phiBuf[k]), hi = mag * Math.sin(phiBuf[k]);
-        qRe[k] = hr; qIm[k] = -hi;
-        if (k > 0 && k < bins - 1) { qRe[D - k] = hr; qIm[D - k] = hi; }
+      if (!intoImag) {
+        qRe[0] = scale * rawMag[0]; qIm[0] = 0;
+        qRe[bins - 1] = scale * rawMag[bins - 1]; qIm[bins - 1] = 0;
+        for (let k = 1; k < bins - 1; k++) {
+          const mag = scale * rawMag[k];
+          const hr = mag * Math.cos(phiBuf[k]), hi = mag * Math.sin(phiBuf[k]);
+          qRe[k] = hr; qIm[k] = -hi;
+          qRe[D - k] = hr; qIm[D - k] = hi;
+        }
+      } else {
+        qIm[0] = scale * rawMag[0];
+        qIm[bins - 1] = scale * rawMag[bins - 1];
+        for (let k = 1; k < bins - 1; k++) {
+          const mag = scale * rawMag[k];
+          const hr = mag * Math.cos(phiBuf[k]), hi = mag * Math.sin(phiBuf[k]);
+          qRe[k] += hi; qIm[k] += hr;
+          qRe[D - k] -= hi; qIm[D - k] += hr;
+        }
       }
+    };
+
+    const fillSingleFir = (f, fir) => {
+      fillSpectrum(f, false);
       fft(qRe, qIm);
-      for (let i = 0; i < L; i++) fir[i] = (qRe[wrapIdx[i]] / D) * taper[i];
-    });
+      for (let i = 0; i < L; i++) fir[i] = qRe[wrapIdx[i]] * taperNorm[i];
+    };
+    const fillPairFir = (f, fir1, fir2) => {
+      fillSpectrum(f, false);
+      fillSpectrum(f + 1, true);
+      fft(qRe, qIm);
+      for (let i = 0; i < L; i++) {
+        const idx = wrapIdx[i], tn = taperNorm[i];
+        fir1[i] = qRe[idx] * tn;
+        fir2[i] = qIm[idx] * tn;
+      }
+    };
+
+    voicedPart = filteredFir(pulses, c.synth_hop, convFft, totalSub + 1, anti, fillSingleFir, null, fillPairFir);
   } else {
     const hw = c.cep_causal + c.cep_anti + hSteps;
     voicedPart = filtered(pulses, c.synth_fft, c.synth_hop, hSteps * frames + 3, (f, cepstrum) => {

@@ -8,9 +8,10 @@
 //   Out: status, ready, sentence, done, error.
 
 import { readGGUF, TinyVoca } from "./tiny-voca.js";
-import { fromGGUF, NothingToPronounce, prepareFrenchStructure, sentencesFr, finishedFr, fitSentenceFr, synthesizeSplitFr } from "./g2p_fr.js";
+import { initSimd } from "./simd.js";
+import { appendSilence, fromGGUF, interSentencePauseSamples, NothingToPronounce, prepareFrenchStructure, sentencesFr, finishedFr, fitSentenceFr, synthesizeSplitFr } from "./g2p_fr.js";
 
-const VERSION = "3";
+const VERSION = "4";
 const DEFAULT_URL = "assets/tiny-voca-fr-q8_0.gguf";
 const FRENCH_ONLY = "tiny-voca only reads French for now.";
 const PEAK = 0.99;
@@ -18,6 +19,7 @@ const PEAK = 0.99;
 let voca = null;
 let phonemizer = null;
 let loadPromise = null;
+const simdBootPromise = initSimd({ timeoutMs: 1500 });
 
 const status = (text, progress) => postMessage({ type: "status", text, progress });
 
@@ -68,12 +70,13 @@ async function load(url = DEFAULT_URL) {
     status("Loading the model", 0);
     const bytes = await download(url, "Loading the model");
     status("Starting the model");
+    await simdBootPromise;
     const file = readGGUF(bytes.buffer);
     voca = new TinyVoca(file);
     phonemizer = fromGGUF(file);
     // Warm up RoPE table & scratch buffer pool.
     try { phonemizer.phonemize("Bonjour."); } catch (err) { if (!(err instanceof NothingToPronounce)) throw err; }
-    postMessage({ type: "ready", voices: voca.voices, sampleRate: voca.config.sample_rate });
+    postMessage({ type: "ready", voices: voca.voices, sampleRate: voca.config.sample_rate, simd: voca.simdActive });
   })();
   try {
     await loadPromise;
@@ -102,13 +105,22 @@ async function speak({ id, text, voice, speed }) {
     const utterances = fitSentenceFr(list[index], phonemizer, limit);
     phonemeTime += performance.now() - mark;
 
-    for (const utt of utterances) {
+    for (let u = 0; u < utterances.length; u++) {
+      const utt = utterances[u];
       mark = performance.now();
       const rendered = synthesizeSplitFr(voca, phonemizer, utt, { voice, speed, seedRef, limit });
       modelTime += performance.now() - mark;
-      for (const { phonemes, audio } of rendered) {
-        chunks.push(audio);
-        const heard = audio.slice();
+      const isLastOfSentence = u === utterances.length - 1;
+      const isLastOverall = index === list.length - 1 && isLastOfSentence;
+      for (let r = 0; r < rendered.length; r++) {
+        const { phonemes, audio } = rendered[r];
+        const isFinalPiece = r === rendered.length - 1;
+        const pad = isFinalPiece && !isLastOverall
+          ? interSentencePauseSamples(isLastOfSentence ? list[index] : utt.text, voca.config.sample_rate, speed)
+          : 0;
+        const outAudio = pad > 0 ? appendSilence(audio, pad) : audio;
+        chunks.push(outAudio);
+        const heard = outAudio.slice();
         limitPeak(heard);
         postMessage(
           {

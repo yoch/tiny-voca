@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VocaFR : synthèse vocale française en JavaScript pur</title>
+  <meta name="description" content="Six voix françaises neuronales 24 kHz dans un unique fichier GGUF de 4,92 Mo. Exécution 100 % locale en JavaScript pur, sous licence Apache 2.0.">
+  <meta property="og:title" content="VocaFR : six voix françaises dans un fichier de 4,92 Mo">
+  <meta property="og:description" content="Synthèse vocale neuronale française 100 % locale en JavaScript pur, sans serveur ni WebAssembly, sous licence Apache 2.0.">
+  <meta property="og:type" content="website">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231642f0'/%3E%3Cpath d='M8 18v-4m4 7V11m4 11V10m4 9v-6m4 5v-4' stroke='%23fff' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./fonts.css">
+  <link rel="stylesheet" href="./vocafr.css">
+</head>
+<body>
+  <header class="site-header" id="siteHeader">
+    <div class="container header-inner">
+      <a class="wordmark" href="#top" aria-label="VocaFR accueil">
+        <span class="wordmark-mark" aria-hidden="true"></span>
+        <span>VocaFR</span>
+      </a>
+      <nav class="site-nav" aria-label="Navigation principale">
+        <a href="#studio">Essayer</a>
+        <a href="#voix">Voix</a>
+        <a href="#versions">Versions</a>
+        <a href="#architecture">Conception</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero" aria-labelledby="heroTitle">
+      <div class="container">
+        <div class="hero-copy">
+          <h1 id="heroTitle">Six voix françaises. Un fichier de 4,9 Mo.</h1>
+          <p class="hero-sub">Synthèse vocale neuronale 24 kHz en JavaScript pur, exécutée localement dans votre navigateur sans serveur ni WebAssembly.</p>
+        </div>
+
+        <div class="workbench" id="studio" role="region" aria-label="Studio de synthèse vocale VocaFR">
+          <div class="workbench-bar">
+            <div class="segmented" role="radiogroup" aria-label="Choix de la version">
+              <input type="radio" name="edition" id="edStandard" value="standard" checked>
+              <label for="edStandard"><span class="ed-name">VocaFR</span> <span class="ed-meta">4,92 Mo · 6 voix</span></label>
+              <input type="radio" name="edition" id="edFlash" value="flash">
+              <label for="edFlash"><span class="ed-name">VocaFR Lite</span> <span class="ed-meta" id="flashMeta">3,15 Mo · bientôt</span></label>
+            </div>
+
+            <div class="preset-wrap">
+              <label class="sr-only" for="presetSelect">Exemples de phrases</label>
+              <select id="presetSelect" class="preset-select">
+                <option value="showcase">Exemple : rendez-vous et technique</option>
+                <option value="dialogue">Exemple : dialogue et questions</option>
+                <option value="presse">Exemple : brève d'actualité</option>
+                <option value="narration">Exemple : lecture posée</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="flash-notice" id="flashNotice" role="status" aria-live="polite" hidden>
+            VocaFR Lite (3,15 Mo, 4 voix) est en cours d'entraînement. L'écoute reste active sur VocaFR.
+          </div>
+
+          <div class="voice-strip" id="voiceStrip" role="radiogroup" aria-label="Sélection de la voix"></div>
+
+          <div class="editor-wrap">
+            <label class="sr-only" for="textInput">Texte en français à lire</label>
+            <textarea id="textInput" rows="3" spellcheck="true" maxlength="1200" placeholder="Écrivez une phrase en français…">Le rendez-vous est fixé à 14h42 au 25 rue Victor Hugo. Ce modèle GGUF tourne localement dans votre navigateur, sans envoyer une seule donnée sur un serveur.</textarea>
+          </div>
+
+          <div class="controls-row">
+            <div class="action-group">
+              <button type="button" class="btn-primary" id="speakBtn" disabled>
+                <span class="btn-icon" id="speakIcon" aria-hidden="true"></span>
+                <span id="speakLabel">Chargement…</span>
+              </button>
+              <button type="button" class="btn-retry" id="retryBtn" hidden>Réessayer</button>
+              <a class="link-download" id="downloadLink" download="vocafr.wav" hidden>Télécharger WAV</a>
+            </div>
+
+            <div class="speed-control">
+              <label for="speedRange">Débit</label>
+              <input type="range" id="speedRange" min="0.75" max="1.40" step="0.05" value="1.00">
+              <output id="speedOut" for="speedRange">1,00×</output>
+            </div>
+          </div>
+
+          <div class="stage-visual">
+            <div class="canvas-head">
+              <span class="canvas-legend">Forme d'onde et courbe mélodique (F0)</span>
+              <span class="canvas-pitch" id="pitchRangeText"></span>
+            </div>
+            <div class="canvas-frame" id="canvasFrame">
+              <canvas id="waveCanvas" role="img" aria-label="Visualisation de la forme d'onde et de la courbe de hauteur vocale"></canvas>
+            </div>
+            <div class="telemetry-row">
+              <span id="statusText" role="status" aria-live="polite">Initialisation du moteur…</span>
+              <span id="metricsText" class="metrics-text"></span>
+            </div>
+          </div>
+
+          <details class="phoneme-drawer" id="phonemeDrawer">
+            <summary>Transcription phonétique générée localement</summary>
+            <p class="phoneme-output" id="phonemeOutput">Lancez une lecture pour afficher la séquence phonétique produite par le G2P embarqué.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="voix" aria-labelledby="voixTitle">
+      <div class="container">
+        <div class="section-head">
+          <h2 id="voixTitle">Six voix françaises distinctes</h2>
+          <p class="section-intro">Trois voix féminines et trois voix masculines construites sur une chaîne 100 % libre d'usage commercial, normalisées à niveau égal et réparties sur une tessiture de 96 Hz à 235 Hz.</p>
+        </div>
+
+        <div class="roster-list" id="rosterList"></div>
+      </div>
+    </section>
+
+    <section class="section section-tinted" id="versions" aria-labelledby="versionsTitle">
+      <div class="container">
+        <div class="section-head">
+          <h2 id="versionsTitle">Deux formats pour un unique fichier GGUF</h2>
+          <p class="section-intro">Le fichier regroupe le phonétiseur français, les représentations vocales et le vocodeur harmonique. Aucune bibliothèque externe n'est chargée à l'exécution.</p>
+        </div>
+
+        <div class="table-wrap">
+          <table class="compare-table">
+            <thead>
+              <tr>
+                <th scope="col">Caractéristique</th>
+                <th scope="col">VocaFR</th>
+                <th scope="col">VocaFR Lite <span class="col-note" id="flashColNote">(bientôt)</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Taille du fichier unique</th>
+                <td class="num">4,92 Mo</td>
+                <td class="num">3,15 Mo</td>
+              </tr>
+              <tr>
+                <th scope="row">Voix incluses (24 kHz)</th>
+                <td>Claire, Camille, Sophie, Thomas, David, Bruno</td>
+                <td>Camille, Sophie, David, Bruno</td>
+              </tr>
+              <tr>
+                <th scope="row">Vitesse sur CPU bureau (JS pur)</th>
+                <td class="num">14 à 20× temps réel</td>
+                <td class="num">18 à 25× temps réel</td>
+              </tr>
+              <tr>
+                <th scope="row">Erreur phonémique (5 000 phrases)</th>
+                <td class="num">PER 0,10 % · 272 / 272 cas de référence</td>
+                <td class="num">PER 0,11 % · 271 / 272 cas de référence</td>
+              </tr>
+              <tr>
+                <th scope="row">Dépendances à l'exécution</th>
+                <td>Aucune (JavaScript pur)</td>
+                <td>Aucune (JavaScript pur)</td>
+              </tr>
+              <tr>
+                <th scope="row">Licence (modèle, voix, code)</th>
+                <td>Apache 2.0</td>
+                <td>Apache 2.0</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="architecture" aria-labelledby="archTitle">
+      <div class="container">
+        <div class="section-head">
+          <h2 id="archTitle">Phonétisation, rythme et timbre conçus ensemble</h2>
+          <p class="section-intro">Chaque composant est spécialisé pour le français parlé et embarqué dans le même fichier quantifié.</p>
+        </div>
+
+        <div class="pillars-grid">
+          <article class="pillar">
+            <h3>Liaisons et homographes contextualisés</h3>
+            <p>Le phonétiseur neuronal intégré lit directement les horaires, nombres, sigles techniques (GGUF, ONNX) et ambiguïtés grammaticales comme « le président » face à « ils président ». Sur 4 000 phrases réelles de contrôle, le taux de liaisons fautives reste inférieur à 0,2 %.</p>
+          </article>
+
+          <article class="pillar">
+            <h3>Phrasé par groupes rythmiques</h3>
+            <p>L'accent principal tombe en fin de groupe rythmique, tandis que les mots internes reçoivent un appui allégé. Les enchaînements comme « avec elle », « une autre idée » ou « les haricots verts » gardent une diction souple et naturelle.</p>
+          </article>
+
+          <article class="pillar">
+            <h3>Vocodeur harmonique léger en JavaScript</h3>
+            <p>Un train d'impulsions calé sur la hauteur de la voix est filtré par des enveloppes spectrales prédites par le modèle, avec convolution linéaire et FFT complexes compactées. Une fois en cache, le moteur s'initialise en quelques dizaines de millisecondes dans un Web Worker.</p>
+          </article>
+        </div>
+
+        <div class="embed-block">
+          <div class="embed-copy">
+            <h3>Intégration en un Web Worker</h3>
+            <p>Hébergez le fichier GGUF et les modules JavaScript sur un simple serveur statique. Aucune requête externe n'est émise pendant la synthèse : le texte saisi reste sur l'appareil de l'utilisateur.</p>
+          </div>
+          <pre class="code-panel"><code><span class="tok-kw">const</span> worker <span class="tok-punc">=</span> <span class="tok-kw">new</span> <span class="tok-fn">Worker</span><span class="tok-punc">(</span><span class="tok-str">"./worker_vocafr.js"</span><span class="tok-punc">, {</span> <span class="tok-prop">type</span><span class="tok-punc">:</span> <span class="tok-str">"module"</span> <span class="tok-punc">});</span>
+<span class="tok-kw">const</span> ctx <span class="tok-punc">=</span> <span class="tok-kw">new</span> <span class="tok-fn">AudioContext</span><span class="tok-punc">();</span>
+<span class="tok-kw">let</span> nextAt <span class="tok-punc">=</span> <span class="tok-num">0</span><span class="tok-punc">;</span>
+
+worker<span class="tok-punc">.</span><span class="tok-fn">postMessage</span><span class="tok-punc">({</span>
+  <span class="tok-prop">type</span><span class="tok-punc">:</span> <span class="tok-str">"load"</span><span class="tok-punc">,</span> <span class="tok-prop">edition</span><span class="tok-punc">:</span> <span class="tok-str">"standard"</span><span class="tok-punc">,</span> <span class="tok-prop">loadToken</span><span class="tok-punc">:</span> <span class="tok-num">1</span><span class="tok-punc">,</span>
+  <span class="tok-prop">url</span><span class="tok-punc">:</span> <span class="tok-str">"./assets/vocafr-standard.gguf"</span><span class="tok-punc">,</span>
+<span class="tok-punc">});</span>
+
+worker<span class="tok-punc">.</span>onmessage <span class="tok-punc">= ({</span> data <span class="tok-punc">}) =&gt; {</span>
+  <span class="tok-kw">if</span> <span class="tok-punc">(</span>data<span class="tok-punc">.</span>type <span class="tok-punc">===</span> <span class="tok-str">"sentence"</span><span class="tok-punc">) {</span>
+    <span class="tok-kw">const</span> <span class="tok-punc">{</span> audio<span class="tok-punc">,</span> sampleRate <span class="tok-punc">} =</span> data<span class="tok-punc">;</span>
+    <span class="tok-kw">const</span> buf <span class="tok-punc">=</span> ctx<span class="tok-punc">.</span><span class="tok-fn">createBuffer</span><span class="tok-punc">(</span><span class="tok-num">1</span><span class="tok-punc">,</span> audio<span class="tok-punc">.</span>length<span class="tok-punc">,</span> sampleRate<span class="tok-punc">);</span>
+    buf<span class="tok-punc">.</span><span class="tok-fn">getChannelData</span><span class="tok-punc">(</span><span class="tok-num">0</span><span class="tok-punc">).</span><span class="tok-fn">set</span><span class="tok-punc">(</span>audio<span class="tok-punc">);</span>
+    <span class="tok-kw">const</span> src <span class="tok-punc">=</span> ctx<span class="tok-punc">.</span><span class="tok-fn">createBufferSource</span><span class="tok-punc">();</span>
+    src<span class="tok-punc">.</span>buffer <span class="tok-punc">=</span> buf<span class="tok-punc">;</span>
+    src<span class="tok-punc">.</span><span class="tok-fn">connect</span><span class="tok-punc">(</span>ctx<span class="tok-punc">.</span>destination<span class="tok-punc">);</span>
+    <span class="tok-kw">const</span> start <span class="tok-punc">=</span> Math<span class="tok-punc">.</span><span class="tok-fn">max</span><span class="tok-punc">(</span>nextAt<span class="tok-punc">,</span> ctx<span class="tok-punc">.</span>currentTime <span class="tok-punc">+</span> <span class="tok-num">0.05</span><span class="tok-punc">);</span>
+    src<span class="tok-punc">.</span><span class="tok-fn">start</span><span class="tok-punc">(</span>start<span class="tok-punc">);</span>
+    nextAt <span class="tok-punc">=</span> start <span class="tok-punc">+</span> buf<span class="tok-punc">.</span>duration<span class="tok-punc">;</span>
+  <span class="tok-punc">}</span>
+<span class="tok-punc">};</span>
+
+playButton<span class="tok-punc">.</span>onclick <span class="tok-punc">=</span> <span class="tok-kw">async</span> <span class="tok-punc">() =&gt; {</span>
+  <span class="tok-kw">await</span> ctx<span class="tok-punc">.</span><span class="tok-fn">resume</span><span class="tok-punc">();</span>
+  nextAt <span class="tok-punc">=</span> <span class="tok-num">0</span><span class="tok-punc">;</span>
+  worker<span class="tok-punc">.</span><span class="tok-fn">postMessage</span><span class="tok-punc">({</span>
+    <span class="tok-prop">type</span><span class="tok-punc">:</span> <span class="tok-str">"speak"</span><span class="tok-punc">,</span> <span class="tok-prop">id</span><span class="tok-punc">:</span> <span class="tok-num">1</span><span class="tok-punc">,</span> <span class="tok-prop">voice</span><span class="tok-punc">:</span> <span class="tok-str">"camille"</span><span class="tok-punc">,</span> <span class="tok-prop">speed</span><span class="tok-punc">:</span> <span class="tok-num">1.0</span><span class="tok-punc">,</span>
+    <span class="tok-prop">text</span><span class="tok-punc">:</span> <span class="tok-str">"Bonjour, la synthèse tourne localement."</span><span class="tok-punc">,</span>
+  <span class="tok-punc">});</span>
+<span class="tok-punc">};</span></code></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <strong>VocaFR</strong>
+        <span>Synthèse vocale française open source, licence Apache 2.0.</span>
+      </div>
+      <div class="footer-links">
+        <a href="#studio">Essayer</a>
+        <a href="#voix">Voix</a>
+        <a href="#versions">Versions</a>
+        <a href="#architecture">Conception</a>
+        <span class="footer-sep" aria-hidden="true">·</span>
+        <a class="footer-ext" href="https://github.com/yoch/tiny-voca" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+        <a class="footer-ext" href="https://huggingface.co/ymelka/tiny-voca-french" target="_blank" rel="noopener noreferrer">Hugging Face ↗</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./lib/player.js"></script>
+  <script type="module" src="./vocafr.js"></script>
+</body>
+</html>

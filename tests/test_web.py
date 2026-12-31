@@ -523,5 +523,22 @@ class PhonemizerInTheBrowserTests(unittest.TestCase):
         self.assertNotEqual(phonemize_json("Hello there こんにちは my friend."), "null")
 
 
+class VocafrWebLibSyncTests(unittest.TestCase):
+    @unittest.skipIf(shutil.which("node") is None, "node is not installed")
+    def test_vocafr_web_lib_matches_js(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        for cmd in (
+            ["node", str(repo_root / "scripts/sync_web_lib.mjs"), "--check"],
+            ["node", str(repo_root / "wasm/verify_wasm.mjs"), str(repo_root / "js/tiny-voca-simd.wasm")],
+            ["node", str(repo_root / "js/test/kernels.test.mjs")],
+            ["node", str(repo_root / "js/test/vocoder_a4.test.mjs")],
+            ["node", str(repo_root / "js/test/vocafr_ui.test.mjs")],
+            ["node", str(repo_root / "js/test/simd.test.mjs")],
+            ["node", str(repo_root / "js/test/vocoder_b2.test.mjs")],
+        ):
+            res = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True, timeout=30)
+            self.assertEqual(res.returncode, 0, f"{cmd}: {res.stdout}{res.stderr}")
+
+
 if __name__ == "__main__":
     unittest.main()
