@@ -748,15 +748,30 @@ export class TinyVoca {
   }
 
   synthesize(ids, stress, { voice = 0, speed = 1, pitchShift = 0, pitchRange = 1, spPauseThreshold = 0.5, seed = 0, noise = null } = {}) {
+    // Reject booleans and null explicitly BEFORE numeric coercion (Number(false) === 0, Number(true) === 1, Number(null) === 0).
+    const toNumericParam = (val, name) => {
+      if (typeof val === "boolean" || val === null || typeof val === "symbol" || (typeof val === "string" && val.trim() === "")) {
+        throw new TypeError(`${name} must be a finite number, got ${val === null ? "null" : typeof val}`);
+      }
+      return Number(val);
+    };
+    let voiceIdx;
+    if (typeof voice === "string") {
+      voiceIdx = this.voices.indexOf(voice);
+    } else if (typeof voice === "boolean" || voice === null || typeof voice === "symbol") {
+      throw new TypeError(`voice must be a voice name or integer index, got ${voice === null ? "null" : typeof voice}`);
+    } else {
+      voiceIdx = Number(voice);
+    }
     // Capture & coerce caller options ONCE before invoking WASM so caller getter errors propagate untouched
     // and trap replay reuses identical numeric parameters + seed + noise.
     const captured = {
-      voice: typeof voice === "string" ? this.voices.indexOf(voice) : Number(voice),
-      speed: Number(speed),
-      pitchShift: Number(pitchShift),
-      pitchRange: Number(pitchRange),
-      spPauseThreshold: Number(spPauseThreshold),
-      seed: Number(seed),
+      voice: voiceIdx,
+      speed: toNumericParam(speed, "speed"),
+      pitchShift: toNumericParam(pitchShift, "pitchShift"),
+      pitchRange: toNumericParam(pitchRange, "pitchRange"),
+      spPauseThreshold: toNumericParam(spPauseThreshold, "spPauseThreshold"),
+      seed: toNumericParam(seed, "seed"),
       noise,
     };
     const backend = this.simdActive ? this._simd : null;

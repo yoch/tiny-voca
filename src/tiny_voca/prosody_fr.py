@@ -311,18 +311,46 @@ class FrenchProsodyRefiner(nn.Module):
         speed: float | torch.Tensor = 1.0,
         sp_pause_threshold: float = 0.75,
         punct_pause_threshold: float = 0.50,
+        bos_pause_threshold: float = 0.50,
+        eos_pause_threshold: float = 0.50,
+        bos_max_frames: int | None = None,
+        eos_max_frames: int | None = None,
     ) -> torch.Tensor:
-        """Convert (log1p_dur, pause_logit) to integer frame durations with separate <sp> threshold."""
+        """Convert (log1p_dur, pause_logit) to integer frame durations with isolated
+        <sp>, punctuation, <bos>, and <eos> thresholds and optional <bos>/<eos> caps."""
         frames = torch.round(torch.expm1(dur_out[..., 0].float().clamp(0, math.log1p(400))) / speed).long().clamp_min(1)
         logits = dur_out[..., 1].float()
         sp_logit = TinyVoca.pause_threshold_logit(sp_pause_threshold)
         pu_logit = TinyVoca.pause_threshold_logit(punct_pause_threshold)
-        if sp_logit == 0.0 and pu_logit == 0.0:
+        bos_logit = TinyVoca.pause_threshold_logit(bos_pause_threshold)
+        eos_logit = TinyVoca.pause_threshold_logit(eos_pause_threshold)
+        if sp_logit == 0.0 and pu_logit == 0.0 and bos_logit == 0.0 and eos_logit == 0.0:
             threshold = 0.0
         else:
-            threshold = torch.where(tokens == _SP_ID, sp_logit, pu_logit)
+            threshold = torch.zeros_like(logits)
+            is_bos = tokens == _BOS_ID
+            is_eos = tokens == _EOS_ID
+            is_sp = tokens == _SP_ID
+            is_punct = (~phone_tokens_mask[tokens]) & (~is_sp) & (~is_bos) & (~is_eos)
+            if sp_logit != 0.0:
+                threshold = torch.where(is_sp, sp_logit, threshold)
+            if pu_logit != 0.0:
+                threshold = torch.where(is_punct, pu_logit, threshold)
+            if bos_logit != 0.0:
+                threshold = torch.where(is_bos, bos_logit, threshold)
+            if eos_logit != 0.0:
+                threshold = torch.where(is_eos, eos_logit, threshold)
         present = phone_tokens_mask[tokens] | (logits > threshold)
-        return torch.where(present, frames, torch.zeros_like(frames)) * token_mask
+        durations = torch.where(present, frames, torch.zeros_like(frames))
+        if bos_max_frames is not None:
+            if isinstance(bos_max_frames, bool) or not isinstance(bos_max_frames, int) or bos_max_frames < 0:
+                raise ValueError(f"bos_max_frames must be a non-negative int, got {bos_max_frames!r}")
+            durations = torch.where(tokens == _BOS_ID, durations.clamp(max=bos_max_frames), durations)
+        if eos_max_frames is not None:
+            if isinstance(eos_max_frames, bool) or not isinstance(eos_max_frames, int) or eos_max_frames < 0:
+                raise ValueError(f"eos_max_frames must be a non-negative int, got {eos_max_frames!r}")
+            durations = torch.where(tokens == _EOS_ID, durations.clamp(max=eos_max_frames), durations)
+        return durations * token_mask
 
 
 @torch.inference_mode()
@@ -344,14 +372,17 @@ def synthesize_with_refiner(
     use_prosody: bool = True,
     sp_pause_threshold: float | None = None,
     punct_pause_threshold: float | None = None,
+    bos_pause_threshold: float = 0.50,
+    eos_pause_threshold: float = 0.50,
+    bos_max_frames: int | None = None,
+    eos_max_frames: int | None = None,
 ):
     """Run frozen TinyVoca synthesis with an optional FrenchProsodyRefiner.
 
     When ``refiner`` is freshly zero-initialized (and default thresholds 0.50 are used),
     this produces bit-for-bit identical output to ``model.synthesize(...)``.
     """
-    if not math.isfinite(speed) or not 0.25 <= speed <= 4 or not math.isfinite(pitch_shift) or not 0 <= pitch_range <= 3:
-        raise ValueError("speed must be between 0.25 and 4, pitch_shift finite and pitch_range between 0 and 3")
+    TinyVoca.validate_synthesis_params(speed, pitch_shift, pitch_range)
     bsz, n_max = tokens.shape
     device = tokens.device
     hidden, mask = model.encode(tokens, stress, lengths, speakers)
@@ -386,6 +417,8 @@ def synthesize_with_refiner(
     )
     TinyVoca.pause_threshold_logit(sp_thr)
     TinyVoca.pause_threshold_logit(pu_thr)
+    TinyVoca.pause_threshold_logit(bos_pause_threshold)
+    TinyVoca.pause_threshold_logit(eos_pause_threshold)
     eff_speed = model.effective_speed(speed, speakers)
     durations = FrenchProsodyRefiner.decode_durations(
         dur_out,
@@ -395,6 +428,10 @@ def synthesize_with_refiner(
         speed=eff_speed,
         sp_pause_threshold=sp_thr,
         punct_pause_threshold=pu_thr,
+        bos_pause_threshold=bos_pause_threshold,
+        eos_pause_threshold=eos_pause_threshold,
+        bos_max_frames=bos_max_frames,
+        eos_max_frames=eos_max_frames,
     )
 
     frames, frame_mask, frame_lengths = model.expand(hidden, durations, mask, speakers)

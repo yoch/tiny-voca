@@ -1320,7 +1320,7 @@ console.log(JSON.stringify({ pq, pe, pd, pc, pFast, pNorm, chunks: chunks.length
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_audit_42bcd04_fit_sentence_over_budget_501_and_recursive_safety(self):
         script = r"""
-import { fitSentenceFr, synthesizeSplitFr } from "./js/g2p_fr.js";
+import { fitSentenceFr, synthesizeSplitFr, utterancesOfFr } from "./js/g2p_fr.js";
 
 // 1. Indivisible word producing 501 symbols for limit=500 -> splits without losing text.
 const seen = [];
@@ -1452,6 +1452,26 @@ try {
   synthPartialErr = e.message;
 }
 
+// 8. A1 root-level multi-sentence silent drop regression:
+// "Bonjour. Salut. Merci." where "Salut." raises NothingToPronounce MUST throw (not return ["Bonjour.", "Merci."]).
+const mockDropMiddle = {
+  config: { max_chars: 512 },
+  phonemizeNormalized(norm) {
+    if (norm === "Salut.") throw new Error("the text has nothing to pronounce");
+    if (!/[A-Za-zÀ-ÖØ-öø-ÿŒœÆæ]/.test(norm)) throw new Error("the text has nothing to pronounce");
+    return { symbols: ["<bos>", "a", "<eos>"], ids: [1, 10, 2], stress: [0, 1, 0], unknown: [] };
+  },
+};
+let rootDropErr = "";
+try {
+  utterancesOfFr("Bonjour. Salut. Merci.", mockDropMiddle, 500);
+} catch (e) {
+  rootDropErr = e.message;
+}
+// Legitimate non-pronounceable sentences (punctuation, emojis, CJK) are still skipped cleanly!
+const skippedLegit = utterancesOfFr("こんにちは. Bonjour. Merci.", mockDropMiddle, 500).map((u) => u.text);
+const skippedOnlyNoise = utterancesOfFr("😀 !!! ...", mockDropMiddle, 500);
+
 console.log(JSON.stringify({
   outLen: out.length,
   rejoinedEq: rejoined === inputWord,
@@ -1464,6 +1484,9 @@ console.log(JSON.stringify({
   partialLossErr,
   punctOutLen: punctOut.length,
   synthPartialErr,
+  rootDropErr,
+  skippedLegit,
+  skippedOnlyNoise: skippedOnlyNoise.length,
 }));
 """
         res = subprocess.run(["node", "--input-type=module", "-e", script], cwd=ROOT, capture_output=True, text=True, check=True)
@@ -1481,6 +1504,9 @@ console.log(JSON.stringify({
         self.assertEqual(out["punctOutLen"], 1)
         self.assertIn("[2..4]", out["synthPartialErr"])
         self.assertIn("cd", out["synthPartialErr"])
+        self.assertIn("Salut.", out["rootDropErr"])
+        self.assertEqual(out["skippedLegit"], ["Bonjour.", "Merci."])
+        self.assertEqual(out["skippedOnlyNoise"], 0)
 
 
 if __name__ == "__main__":

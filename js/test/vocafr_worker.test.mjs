@@ -222,6 +222,28 @@ for (const workerPath of ["web/public/vocafr/worker_vocafr.js", "js/worker_fr.js
   const err = errMsgs.find((m) => m.type === "error");
   assert.ok(err, `${workerPath}: unsplitable over-budget token must post error`);
   assert.match(err.message, /501 > 500/, `${workerPath}: error message must report exact budget overrun, got '${err.message}'`);
+
+  // A1 multi-sentence root silent drop: "Bonjour. Salut. Merci." failing on "Salut." MUST post error!
+  const mockDropSalut = {
+    config: { max_chars: 512 },
+    phonemizeNormalized(norm) {
+      if (norm === "Salut.") throw new Error("the text has nothing to pronounce");
+      if (!/[A-Za-zÀ-ÖØ-öø-ÿŒœÆæ]/.test(norm)) throw new Error("the text has nothing to pronounce");
+      return { symbols: ["<bos>", "a", "<eos>"], ids: [1, 10, 2], stress: [0, 1, 0], unknown: [] };
+    },
+  };
+  const { runSpeak: runDrop, messages: dropMsgs } = buildWorkerSpeak(workerPath, { voca: mockVoca, phonemizer: mockDropSalut });
+  await runDrop({ id: 9, text: "Bonjour. Salut. Merci.", voice: "camille", speed: 1.0 });
+  const dropErr = dropMsgs.find((m) => m.type === "error");
+  assert.ok(dropErr, `${workerPath}: pronounceable sentence failing at root must post error`);
+  assert.match(dropErr.message, /Salut\./, `${workerPath}: error must name failed sentence, got '${dropErr.message}'`);
+  assert.ok(!dropMsgs.some((m) => m.type === "done"), `${workerPath}: must NOT emit done after silent sentence drop`);
+
+  // Legitimate non-pronounceable sentences (CJK before French) still succeed cleanly
+  const { runSpeak: runLegit, messages: legitMsgs } = buildWorkerSpeak(workerPath, { voca: mockVoca, phonemizer: mockDropSalut });
+  await runLegit({ id: 10, text: "こんにちは. Bonjour. Merci.", voice: "camille", speed: 1.0 });
+  assert.equal(legitMsgs.filter((m) => m.type === "sentence").length, 2, `${workerPath}: only the 2 French sentences should be spoken`);
+  assert.ok(legitMsgs.some((m) => m.type === "done"), `${workerPath}: multi-sentence with emoji/CJK must complete`);
 }
 
 // =========================================================================
@@ -356,6 +378,21 @@ for (const workerPath of ["web/public/vocafr/worker_vocafr.js", "js/worker_fr.js
     assert.throws(() => voca.synthesize(ids, stress, { voice: "bruno", pitchRange: badPr }), RangeError);
   }
   assert.throws(() => voca.synthesize(ids, stress, { voice: "bruno", pitchShift: NaN }), RangeError);
+
+  // A2: Booleans, null, and empty strings MUST be rejected BEFORE Number() coercion!
+  for (const badType of [false, true, null, "", "   "]) {
+    assert.throws(() => voca.synthesize(ids, stress, { voice: "bruno", spPauseThreshold: badType }), TypeError);
+    assert.throws(() => voca.synthesize(ids, stress, { voice: "bruno", speed: badType }), TypeError);
+    assert.throws(() => voca.synthesize(ids, stress, { voice: "bruno", pitchRange: badType }), TypeError);
+    assert.throws(() => voca.synthesize(ids, stress, { voice: "bruno", pitchShift: badType }), TypeError);
+    assert.throws(() => voca.synthesize(ids, stress, { voice: "bruno", seed: badType }), TypeError);
+  }
+  for (const badVoice of [false, true, null]) {
+    assert.throws(() => voca.synthesize(ids, stress, { voice: badVoice }), TypeError);
+  }
+  // Intentional numeric string compatibility (e.g. HTML range input value "1.0") still works
+  const rStr = voca.synthesize(ids, stress, { voice: "bruno", speed: "1.0", spPauseThreshold: "0.5", seed: 5 });
+  assert.ok(rStr.audio.length > 0);
 }
 
 console.log("ALL VOCAFR WORKER GAIN, OVER-BUDGET SPLIT & JS VOICE_SPEEDS TESTS PASSED!");

@@ -843,12 +843,20 @@ class TinyVoca(nn.Module):
         slow = slow / slow.std().clamp_min(1e-6)
         return ((2 * slow + fast) / 5 ** 0.5 * semitones * math.log(2) / 12).to(device)
 
+    @staticmethod
+    def validate_synthesis_params(speed, pitch_shift, pitch_range):
+        """Reject non-finite values, booleans, and out-of-range synthesis controls."""
+        for name, val in (("speed", speed), ("pitch_shift", pitch_shift), ("pitch_range", pitch_range)):
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+                raise ValueError(f"{name} must be a finite number, got {val!r}")
+        if not 0.25 <= speed <= 4 or not 0 <= pitch_range <= 3:
+            raise ValueError("speed must be between 0.25 and 4, pitch_shift finite and pitch_range between 0 and 3")
+
     @torch.inference_mode()
     def synthesize(self, tokens, stress, lengths, speakers, speed=1.0, pitch_shift=0.0, seed=0, pitch_range=1.0, pitch_jitter=0.0,
                    voiced_vowels=True, sp_pause_threshold=0.5):
         """Free-running synthesis: predicted durations, pitch, voicing and energy."""
-        if not math.isfinite(speed) or not 0.25 <= speed <= 4 or not math.isfinite(pitch_shift) or not 0 <= pitch_range <= 3:
-            raise ValueError("speed must be between 0.25 and 4, pitch_shift finite and pitch_range between 0 and 3")
+        self.validate_synthesis_params(speed, pitch_shift, pitch_range)
         hidden, mask = self.encode(tokens, stress, lengths, speakers)
         eff_speed = self.effective_speed(speed, speakers)
         durations = self.predict_durations(hidden, mask, tokens, eff_speed, sp_pause_threshold=sp_pause_threshold)

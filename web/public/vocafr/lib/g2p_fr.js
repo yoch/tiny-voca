@@ -942,9 +942,10 @@ function fitNormalizedFr(norm, phonemizer, limit, { start = 0, end = null, fromS
     result = phonemizer.phonemizeNormalized(clean);
   } catch (error) {
     if (error instanceof NothingToPronounce || error.message === "the text has nothing to pronounce") {
-      if (fromSplit && hasPronounceableContent(clean, phonemizer)) {
+      if (hasPronounceableContent(clean, phonemizer)) {
+        const ctx = fromSplit ? " après découpage" : "";
         throw new Error(
-          `Échec de phonétisation sur le fragment prononçable [${start}..${spanEnd}] (${JSON.stringify(clean.slice(0, 40))}) après découpage`,
+          `Échec de phonétisation sur le fragment prononçable [${start}..${spanEnd}] (${JSON.stringify(clean.slice(0, 40))})${ctx}`,
         );
       }
       return [];
