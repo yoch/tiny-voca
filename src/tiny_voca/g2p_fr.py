@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import unicodedata
 
+import numpy as np
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -74,6 +75,7 @@ _PRONOUNCEABLE_CHARS: frozenset[str] = frozenset(ch for ch in CHAR_VOCAB if len(
 # ---------------------------------------------------------------------------
 
 CTC_BLANK = 0
+_CTC_VECTORIZE_MIN_FRAMES = 96
 _EMITTED_NON_PHONES: tuple[str, ...] = (SP, *PUNCTUATION)
 
 CTC_ID_TO_PAIR: tuple[tuple[int, int] | None, ...] = (
@@ -115,47 +117,62 @@ def encode_ctc_targets(ids: tuple[int, ...] | list[int], stress: tuple[int, ...]
     return out
 
 
-def decode_ctc_greedy(ctc_ids: list[int], unknown_chars: tuple[str, ...] = ()) -> Phonemized:
+def decode_ctc_greedy(
+    ctc_ids: list[int] | np.ndarray | torch.Tensor, unknown_chars: tuple[str, ...] = (),
+) -> Phonemized:
     """Collapse greedy CTC output into ``Phonemized`` enforcing ``tiny_voca.text.tokenize`` invariants:
     - starts with ``<bos>`` (stress 0) and ends with ``<eos>`` (stress 0),
     - ``<sp>`` only appears strictly between two ``PHONE_SET`` tokens (never adjacent to punct/edges),
     - consecutive identical punctuation marks are collapsed,
     - raises ``NothingToPronounce`` when no ``PHONE_SET`` token is emitted.
     """
+    if (
+        isinstance(ctc_ids, torch.Tensor)
+        and ctc_ids.layout == torch.strided
+        and ctc_ids.dtype in (torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64)
+        and ctc_ids.ndim == 1
+    ):
+        # For short sequences, materializing the list costs less than a mask.
+        if ctc_ids.numel() < _CTC_VECTORIZE_MIN_FRAMES:
+            ctc_ids = ctc_ids.tolist()
+        else:
+            ctc_ids = ctc_ids.numpy(force=True)
+    if type(ctc_ids) is np.ndarray and ctc_ids.ndim == 1 and ctc_ids.dtype.kind in "iu":
+        if ctc_ids.size >= _CTC_VECTORIZE_MIN_FRAMES:
+            # Keep one blank per run so identical phones on either side stay distinct.
+            run_start = np.empty(ctc_ids.size, dtype=np.bool_)
+            run_start[0] = True
+            np.not_equal(ctc_ids[1:], ctc_ids[:-1], out=run_start[1:])
+            ctc_ids = ctc_ids[run_start]
+        ctc_ids = ctc_ids.tolist()
+
     symbols: list[str] = [BOS]
     ids: list[int] = [SYMBOL_TO_ID[BOS]]
     stress: list[int] = [0]
     prev = CTC_BLANK
+    has_phone = False
     for tok in ctc_ids:
         if tok != CTC_BLANK and tok != prev:
-            if not (0 < tok < len(CTC_ID_TO_PAIR)):
+            prev = tok
+            if not (0 < tok < CTC_VOCAB_SIZE):
                 raise ValueError(f"CTC class id out of range: {tok}")
-            pair = CTC_ID_TO_PAIR[tok]
-            if pair is not None:
-                sym_id, st = pair
-                sym = SYMBOLS[sym_id]
-                if sym == SP:
-                    if symbols[-1] not in PHONE_SET:
-                        prev = tok
-                        continue
-                    symbols.append(sym)
-                    ids.append(sym_id)
-                    stress.append(0)
-                elif sym in PUNCTUATION:
-                    if symbols[-1] == SP:
-                        symbols.pop()
-                        ids.pop()
-                        stress.pop()
-                    if symbols[-1] == sym:
-                        prev = tok
-                        continue
-                    symbols.append(sym)
-                    ids.append(sym_id)
-                    stress.append(0)
-                else:
-                    symbols.append(sym)
-                    ids.append(sym_id)
-                    stress.append(st)
+            sym_id, st = CTC_ID_TO_PAIR[tok]
+            sym = SYMBOLS[sym_id]
+            if sym in PHONE_SET:
+                has_phone = True
+            elif sym == SP:
+                if symbols[-1] not in PHONE_SET:
+                    continue
+            else:
+                if symbols[-1] == SP:
+                    symbols.pop()
+                    ids.pop()
+                    stress.pop()
+                if symbols[-1] == sym:
+                    continue
+            symbols.append(sym)
+            ids.append(sym_id)
+            stress.append(st)
         prev = tok
     if symbols[-1] == SP:
         symbols.pop()
@@ -164,7 +181,7 @@ def decode_ctc_greedy(ctc_ids: list[int], unknown_chars: tuple[str, ...] = ()) -
     symbols.append(EOS)
     ids.append(SYMBOL_TO_ID[EOS])
     stress.append(0)
-    if not any(s in PHONE_SET for s in symbols):
+    if not has_phone:
         raise NothingToPronounce("the text has nothing to pronounce")
     return Phonemized(tuple(symbols), tuple(ids), tuple(stress), unknown_chars)
 
@@ -689,6 +706,20 @@ def prepare_french_structure_for_g2p(text: str) -> str:
     return text
 
 
+# After structural cleanup and _PRE_NFKC_APOS folding, these letters and marks
+# are NFKC-stable and need no diacritic folding. Excluding all other characters
+# rules out digits, operators, URLs, slashes/units, compatibility forms and
+# typography changes. Of the remaining rules, only ellipses, dash runs/spaced
+# hyphens, Grand', standalone W/Y (including contextual lowercase y) and Roman
+# numerals can fire.
+# MAINTENANCE: any new rule in normalize_french_for_g2p() that can match these
+# allowed characters MUST also be added to _MICRO_TN_PROSE_EXCLUSION_RE.
+_MICRO_TN_PROSE_EXCLUSION_RE = re.compile(
+    r"""[^a-zA-ZàâäæçéèêëîïôöœùûüÿÀÂÄÆÇÉÈÊËÎÏÔÖŒÙÛÜŸ .,!?;:'"()—-]|"""
+    r"\.{3}|--| - |\b(?:[Gg]rand'|[WYy]\b|[IVX]+(?=[eèr]|\b))"
+)
+
+
 def normalize_french_for_g2p(text: str) -> str:
     """Minimal deterministic French TN (numbers, dates, times, units, symbols).
 
@@ -698,8 +729,12 @@ def normalize_french_for_g2p(text: str) -> str:
     # 0. Structural & abbreviation cleanup (idempotent if caller already ran it).
     text = prepare_french_structure_for_g2p(text)
 
-    # 1. Pre-NFKC apostrophes, nº/n°, vulgar fractions, superscripts & micro prefix.
+    # 1. Pre-NFKC apostrophes (folded before the prose fast path so curly ’ prose qualifies).
     text = text.translate(_PRE_NFKC_APOS)
+    if not _MICRO_TN_PROSE_EXCLUSION_RE.search(text):
+        return re.sub(r"\s+", " ", text).strip()
+
+    # 1b. nº/n°, vulgar fractions, superscripts & micro prefix.
     text = re.sub(r"\b[nN][°º]\s*", "numéro ", text)
     text = re.sub(r"(\d)\s*([½¼¾⅓⅔])", lambda m: f"{m[1]} {_MIXED_FRAC_WORDS[m[2]]}", text)
     text = re.sub(r"(?<!\d)½", "1/2", text)
@@ -1085,7 +1120,7 @@ class FrenchG2P(nn.Module):
         device = self.embedding.weight.device
         char_ids = torch.tensor([encode_chars(norm)], dtype=torch.long, device=device)
         logits, _ = self.forward(char_ids, None)
-        pred = logits[0].argmax(dim=-1).tolist()
+        pred = logits[0].argmax(dim=-1)
         return decode_ctc_greedy(pred, unknown_chars=unknown_chars)
 
     def phonemize(self, text: str, use_tn: bool = True) -> Phonemized:
@@ -1218,7 +1253,7 @@ class OnnxFrenchG2P:
             raise NothingToPronounce("the text has nothing to pronounce")
         unknown_chars = tuple(dict.fromkeys(ch for ch in norm if ch not in CHAR_TO_ID))
         char_ids = self._np.array([encode_chars(norm)], dtype=self._np.int64)
-        ctc_ids = self.session.run(None, {"char_ids": char_ids})[0][0].tolist()
+        ctc_ids = self.session.run(None, {"char_ids": char_ids})[0][0]
         return decode_ctc_greedy(ctc_ids, unknown_chars=unknown_chars)
 
     def phonemize(self, text: str, use_tn: bool = True) -> Phonemized:

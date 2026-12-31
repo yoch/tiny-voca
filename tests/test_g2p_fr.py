@@ -5,22 +5,33 @@ and ``js/worker_fr.js``.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+from itertools import product
 import json
+import os
 from pathlib import Path
+import random
 import re
 import shutil
+from statistics import median
 import subprocess
 import sys
 import tempfile
+from time import perf_counter
 import types
+import unicodedata
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import torch
 
+from tiny_voca import g2p_fr
 from tiny_voca.config import Config
 from tiny_voca.g2p_fr import (
     CHAR_TO_ID,
+    CTC_BLANK,
+    CTC_ID_TO_PAIR,
     CTC_VOCAB_SIZE,
     FrenchG2P,
     G2PConfig,
@@ -35,7 +46,9 @@ from tiny_voca.g2p_fr import (
     prepare_french_structure_for_g2p,
 )
 from tiny_voca.model import TinyVoca
-from tiny_voca.text import BOS, EOS, NothingToPronounce, PHONE_SET, SP, SYMBOL_TO_ID, UNK
+from tiny_voca.text import (
+    BOS, EOS, PHONE_SET, PUNCTUATION, SP, SYMBOL_TO_ID, SYMBOLS, UNK, NothingToPronounce, Phonemized,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -90,6 +103,235 @@ EDGE_FUZZ_CASES = [
     "Contactez dpo@entreprise.fr, rh@societe.com ou sav@exemple.fr.",
     "Voir p. 12, etc. Il part ensuite.",
 ]
+
+
+def _french_fixture_texts() -> list[str]:
+    texts = []
+    for path in sorted((ROOT / "tests").glob("french_*.json")):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        texts.extend(row["text"] for row in (data["cases"] if isinstance(data, dict) else data))
+    return texts
+
+
+def _without_prose_fast_path():
+    # With the exclusion regex matching every input, the original rules all run.
+    return patch.object(g2p_fr, "_MICRO_TN_PROSE_EXCLUSION_RE", re.compile(""))
+
+
+def _decode_ctc_reference(ctc_ids, unknown_chars: tuple[str, ...] = ()) -> Phonemized:
+    """Original frame-by-frame decoder for differential tests."""
+    symbols: list[str] = [BOS]
+    ids: list[int] = [SYMBOL_TO_ID[BOS]]
+    stress: list[int] = [0]
+    prev = CTC_BLANK
+    for tok in ctc_ids:
+        if tok != CTC_BLANK and tok != prev:
+            if not (0 < tok < len(CTC_ID_TO_PAIR)):
+                raise ValueError(f"CTC class id out of range: {tok}")
+            pair = CTC_ID_TO_PAIR[tok]
+            if pair is not None:
+                sym_id, st = pair
+                sym = SYMBOLS[sym_id]
+                if sym == SP:
+                    if symbols[-1] not in PHONE_SET:
+                        prev = tok
+                        continue
+                    symbols.append(sym)
+                    ids.append(sym_id)
+                    stress.append(0)
+                elif sym in PUNCTUATION:
+                    if symbols[-1] == SP:
+                        symbols.pop()
+                        ids.pop()
+                        stress.pop()
+                    if symbols[-1] == sym:
+                        prev = tok
+                        continue
+                    symbols.append(sym)
+                    ids.append(sym_id)
+                    stress.append(0)
+                else:
+                    symbols.append(sym)
+                    ids.append(sym_id)
+                    stress.append(st)
+        prev = tok
+    if symbols[-1] == SP:
+        symbols.pop()
+        ids.pop()
+        stress.pop()
+    symbols.append(EOS)
+    ids.append(SYMBOL_TO_ID[EOS])
+    stress.append(0)
+    if not any(s in PHONE_SET for s in symbols):
+        raise NothingToPronounce("the text has nothing to pronounce")
+    return Phonemized(tuple(symbols), tuple(ids), tuple(stress), unknown_chars)
+
+
+class TestFrenchG2PSpeedups(unittest.TestCase):
+    def test_micro_tn_differential(self):
+        corpus = _french_fixture_texts() + EDGE_FUZZ_CASES
+        abbreviations = (
+            "m. dupont", "mm. dupont", "mme dupont", "mlle martin", "mgr dupont",
+            "dr dupont", "pr dupont", "me dupont", "st. louis", "ste. marie",
+            "bd. de la gare", "bd de la gare", "rte nationale", "rte. forestière",
+            "av. de la gare", "bât. b", "esc. b", "tél. ici", "et suiv.",
+            "p. douze", "pp. douze", "art. trois", "fig. trois", "vol. trois",
+            "chap. iv", "env. cent", "par ex.", "cf.", "etc.", "c.-à-d.",
+            "lun. premier janv.", "févr.", "avr.", "juill.", "premier sept.",
+            "sept. à oct.", "nov.", "déc.", "hab./km²",
+        )
+        for abbr, template in product(abbreviations, ("{}", "On lit {} ici.", "« {} » Puis on part.")):
+            corpus.extend(template.format(value) for value in (abbr, abbr.capitalize(), abbr.upper()))
+        corpus.extend([
+            "", " ", "  Bonjour  monde.  ", "Les élèves voient un cœur et un nævus.",
+            "axe y", "axe Y", "génération y.", "Y", "y", "W", "axe W", "L'W",
+            "Louis XIV", "chapitre IV", "Ire et Ier", "VIIIème", "(Xes)",
+            "GRAND TEST SNCF", "Test de l'API et de l'URL.",
+            "Grand'mère", "grand'chose", "le grand'chêne", "l'grand'mère",
+            "L’enfant d’aujourd’hui parle calmement.",
+            "Avant... après", "Avant…. après", "(a--b)", "a - b", " - item", "a -",
+            "km/h, m/s, kg et cm³", "x < y, a!=b et C >= D", "\ud800",
+        ])
+        whitespace = [chr(cp) for cp in range(sys.maxunicode + 1) if chr(cp).isspace()]
+        for ws in whitespace:
+            corpus.extend((ws, f"{ws}Allez{ws}-{ws}vous ?{ws}", f"axe{ws}y", f"rte{ws}nationale"))
+        for cp in range(sys.maxunicode + 1):
+            ch = chr(cp)
+            if unicodedata.normalize("NFKC", ch) != ch or ch.isdecimal():
+                corpus.append(f"Le texte {ch} continue.")
+        rng = random.Random(7921)
+        alphabet = "abcdefXYZIVW éçœæñς—-….,!?;'\"«»_+=€²µ\u0301\u202f\r\n"
+        corpus.extend("".join(rng.choices(alphabet, k=rng.randrange(65))) for _ in range(1500))
+
+        with _without_prose_fast_path():
+            expected = [normalize_french_for_g2p(raw) for raw in corpus]
+        for raw, reference in zip(corpus, expected):
+            self.assertEqual(normalize_french_for_g2p(raw), reference, repr(raw))
+
+    def test_ctc_differential(self):
+        unknown = ("😀", "!")
+        sp, punct, phone, stressed = (
+            PAIR_TO_CTC_ID[(SYMBOL_TO_ID[sym], stress)]
+            for sym, stress in ((SP, 0), ("!", 0), ("a", 0), ("a", 2))
+        )
+        exhaustive = [
+            list(seq) for length in range(5)
+            for seq in product((0, sp, punct, phone, stressed), repeat=length)
+        ]
+        spaces_and_repeats = [sp, sp, phone, phone, sp, 0, sp, phone, 0, phone, sp, sp]
+        rng = random.Random(917)
+        sequences = exhaustive + [
+            [0] * 512, spaces_and_repeats, spaces_and_repeats * 12,
+            [phone, punct, 0, sp, punct, phone], [-1], [phone, CTC_VOCAB_SIZE],
+            [phone] * 100 + [0] * 100 + [phone] * 100 + [-1],
+        ]
+        for _ in range(350):
+            tokens = rng.choices(range(CTC_VOCAB_SIZE), k=rng.randrange(90))
+            sequences.append([frame for tok in tokens for frame in [tok] * rng.randint(1, 12)])
+
+        def outcome(decode, frames):
+            try:
+                return decode(frames, unknown)
+            except (NothingToPronounce, ValueError, TypeError, RuntimeError) as exc:
+                return type(exc), str(exc)
+
+        def check(frames):
+            self.assertEqual(outcome(decode_ctc_greedy, frames), outcome(_decode_ctc_reference, frames))
+
+        for seq in sequences:
+            arr = np.asarray(seq, dtype=np.int32)
+            tensor = torch.from_numpy(arr)
+            for frames in (seq, arr, arr[::-1], tensor, tensor[::2]):
+                check(frames)
+
+        for shape in ((0, 2), (2, 0), (2, 2), (4, 1)):
+            arr = np.full(shape, phone, dtype=np.int64)
+            check(arr)
+            check(torch.from_numpy(arr))
+        for arr in (
+            np.array([0., float(phone)]),
+            np.array([0, phone], dtype=object),
+            np.array([False, True, False], dtype=np.bool_),
+            np.array(phone, dtype=np.int64),
+        ):
+            check(arr)
+
+        # Exact threshold boundaries (0, 1, 95, 96, 97) + ndarray subclass + CTC_ID_TO_PAIR invariant
+        class _ArrSub(np.ndarray):
+            pass
+
+        for n in (0, 1, 95, 96, 97):
+            seq_n = [0 if i % 3 == 0 else phone for i in range(n)]
+            arr_n = np.asarray(seq_n, dtype=np.int64)
+            check(arr_n)
+            check(arr_n.view(_ArrSub))
+            check(torch.from_numpy(arr_n))
+
+        self.assertIsNone(CTC_ID_TO_PAIR[0])
+        self.assertEqual(len(CTC_ID_TO_PAIR), CTC_VOCAB_SIZE)
+        for cid in range(1, CTC_VOCAB_SIZE):
+            sym_id, st = CTC_ID_TO_PAIR[cid]
+            sym = SYMBOLS[sym_id]
+            self.assertIn(sym, PHONE_SET | {SP} | set(PUNCTUATION))
+            if sym not in PHONE_SET:
+                self.assertEqual(st, 0)
+
+        devices = [
+            dev for dev, available in (("cuda", torch.cuda.is_available()),
+                                       ("mps", torch.backends.mps.is_available())) if available
+        ]
+        device_cases = ([], [0, 0], spaces_and_repeats, spaces_and_repeats * 12, [phone, -1])
+        for dev, seq in product(devices, device_cases):
+            tensor = torch.tensor(seq, dtype=torch.long, device=dev)
+            check(tensor)
+            check(tensor[:, None])
+
+    @unittest.skipUnless(os.environ.get("TINY_VOCA_BENCH_G2P"), "set TINY_VOCA_BENCH_G2P=1 to run the benchmark")
+    def test_cpu_frontend_throughput(self):
+        corpus = [text for text in _french_fixture_texts() if 20 <= len(text) <= 160]
+        rng = random.Random(293)
+        batch = rng.choices(corpus, k=20_000)
+        norm_by_text = {text: normalize_french_for_g2p(text) for text in corpus}
+        expected_norms = [norm_by_text[raw] for raw in batch]
+        frames_by_text = {}
+        for raw, norm in norm_by_text.items():
+            # Approximate three CTC frames per character with blank and label runs.
+            phones = rng.sample(range(1, CTC_VOCAB_SIZE), 30)
+            runs = [
+                frame for i in range(len(norm) // 3 + 1)
+                for frame in [0] * 5 + [phones[i % len(phones)]] * 4
+            ]
+            frames_by_text[raw] = torch.tensor(runs[:3 * len(norm)], dtype=torch.long)
+        frames = [frames_by_text[text] for text in batch]
+
+        def measure(run):
+            start = perf_counter()
+            result = run()
+            return perf_counter() - start, result
+
+        timings = {stage: ([], []) for stage in ("Micro-TN", "CTC decode", "Combined")}
+        for repetition in range(3):
+            for optimized in (False, True) if repetition % 2 == 0 else (True, False):
+                def decode(pred):
+                    if optimized:
+                        return decode_ctc_greedy(pred)
+                    return _decode_ctc_reference(pred.tolist(), ())
+
+                norm_context = nullcontext() if optimized else _without_prose_fast_path()
+                with norm_context:
+                    tn, norms = measure(lambda: [normalize_french_for_g2p(raw) for raw in batch])
+                    ctc, decoded = measure(lambda: [decode(pred) for pred in frames])
+                self.assertEqual(norms, expected_norms)
+                if optimized:
+                    fast_decoded = decoded
+                else:
+                    reference_decoded = decoded
+                for stage, elapsed in (("Micro-TN", tn), ("CTC decode", ctc), ("Combined", tn + ctc)):
+                    timings[stage][int(optimized)].append(elapsed)
+            self.assertEqual(fast_decoded, reference_decoded)
+        for stage, (before, after) in timings.items():
+            old, new = median(before), median(after)
+            print(f"{stage}: {len(batch) / old:,.0f} -> {len(batch) / new:,.0f} sentences/sec ({old / new:.2f}x)")
 
 
 class TestFrenchG2PValidation(unittest.TestCase):
