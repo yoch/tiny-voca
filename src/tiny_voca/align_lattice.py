@@ -34,7 +34,7 @@ import numpy as np
 
 from .text import PHONE_SET, SP, SYMBOL_TO_ID, UNK, VOWEL_SET, Phonemized
 
-LATTICE_RULES_VERSION = "v1.2-lattice-1"
+LATTICE_RULES_VERSION = "v1.2-lattice-2"
 
 VOWEL_OR_GLIDE = (VOWEL_SET | frozenset(("j", "w", "ɥ"))) & frozenset(SYMBOL_TO_ID)
 _NASAL_VOWELS = frozenset(("ɑ̃", "ɛ̃", "ɔ̃", "œ̃"))
@@ -793,7 +793,7 @@ def build_pronunciation_slots(
         else:
             latent_c = None
             allow_productive_insert = True
-            if orth.endswith(("s", "x", "z")) and not orth.endswith("us"):
+            if orth.endswith(("s", "x", "z")) and (is_oblig or not orth.endswith("us") or orth in ("nous", "vous", "sous")):
                 latent_c = "z"
             elif orth.endswith(("t", "d")):
                 latent_c = "t"
@@ -845,9 +845,17 @@ def build_pronunciation_slots(
                         else:
                             _add_var(base_phones, "g2p", False, "")
                 elif (allow_productive_insert and not is_mid_proper_name) or is_oblig:
-                    _add_var(base_phones, "g2p", False, latent_c)
-                    if not disj and PHONE_TO_CLASS.get(base_phones[-1]) != PHONE_TO_CLASS.get(latent_c):
-                        _add_var(base_phones + (latent_c,), "liaison_present", True, latent_c)
+                    if is_oblig and not disj and base_phones[-1] == "s" and latent_c == "z" and len(base_phones) >= 2:
+                        # Compound -six / -dix (e.g. "vingt-six ans", "quatre-vingt-dix euros")
+                        # where G2P emitted coda /s/: baseline already has a coda (has_liaison=True),
+                        # so Stage 1 tests {s, z} vs absent stem on pooled S and Stage 2 resolves /s/ vs /z/!
+                        _add_var(base_phones, "g2p", True, "s")
+                        _add_var(base_phones[:-1], "liaison_absent", False, "z")
+                        _add_var(base_phones[:-1] + ("z",), "liaison_present", True, "z")
+                    else:
+                        _add_var(base_phones, "g2p", False, latent_c)
+                        if not disj and PHONE_TO_CLASS.get(base_phones[-1]) != PHONE_TO_CLASS.get(latent_c):
+                            _add_var(base_phones + (latent_c,), "liaison_present", True, latent_c)
                 else:
                     _add_var(base_phones, "g2p", False, "")
 

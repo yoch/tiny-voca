@@ -791,6 +791,20 @@ class AlignmentTests(unittest.TestCase):
         self.assertEqual(upd_bac.symbols, syms_bac)
         self.assertEqual(info_bac["acoustic_edits"], [])
 
+        # 3c. Obligatory -us triggers ("nous avons", "vous avez", "sous un") & compound "vingt-six ans"
+        # MUST NOT become unverifiable_obligatory_liaison!
+        syms_na = ("<bos>", "n", "u", "z", "<sp>", "a", "v", "ɔ̃", "<eos>")
+        ph_na = Phonemized(syms_na, tuple(SYMBOL_TO_ID[s] for s in syms_na), (0,) * len(syms_na), ())
+        upd_na, info_na = resolve_pronunciation_lattice(ph_na, "nous avons", make_lp(["n", "u", "z", "a", "v", "ɔ̃"]), rec)
+        self.assertEqual(info_na["reject_reasons"], [])
+        self.assertEqual(upd_na.symbols, syms_na)
+
+        syms_v6 = ("<bos>", "v", "ɛ", "t", "s", "i", "s", "<sp>", "ɑ̃", "<eos>")
+        ph_v6 = Phonemized(syms_v6, tuple(SYMBOL_TO_ID[s] for s in syms_v6), (0,) * len(syms_v6), ())
+        upd_v6, info_v6 = resolve_pronunciation_lattice(ph_v6, "vingt-six ans", make_lp(["v", "ɛ", "t", "s", "i", "z", "ɑ̃"]), rec)
+        self.assertEqual(info_v6["reject_reasons"], [])
+        self.assertEqual(upd_v6.symbols, ("<bos>", "v", "ɛ", "t", "s", "i", "z", "<sp>", "ɑ̃", "<eos>"))
+
         # 4. "un SMS" (consonant-initial ALL-CAPS acronym) -> clean hiatus ACCEPTED without /n/!
         syms_sms = ("<bos>", "œ̃", "<sp>", "ɛ", "s", "ɛ", "m", "ɛ", "s", "<eos>")
         ph_sms = Phonemized(syms_sms, tuple(SYMBOL_TO_ID[s] for s in syms_sms), (0,) * len(syms_sms), ())
