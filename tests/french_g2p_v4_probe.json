@@ -42,7 +42,7 @@
   {"id": "hasp_houmous", "category": "h_aspire", "text": "Un houmous maison ouvre l'apéritif.", "expect": ["œ̃ <sp> u m u s"], "forbid": ["œ̃ n"]},
   {"id": "hasp_hiboux", "category": "h_aspire", "text": "Les hiboux chassent la nuit en silence.", "expect": ["l e <sp> i b u"], "forbid": ["l e z"]},
   {"id": "hasp_huitieme", "category": "h_aspire", "text": "Les huitièmes de finale commencent mardi.", "expect": ["l e <sp> y i t j ɛ m"], "forbid": ["l e z"]},
-  {"id": "hmuet_hieroglyphes_guard", "category": "h_muet_guard", "text": "Les hiéroglyphes égyptiens fascinent toujours.", "expect": ["j e ʁ ɔ ɡ l i f"], "forbid": []},
+  {"id": "hmuet_hieroglyphes_guard", "category": "h_muet_guard", "text": "Les hiéroglyphes égyptiens fascinent toujours.", "expect": ["l e z <sp> j e ʁ ɔ ɡ l i f"], "forbid": ["l e <sp> j e ʁ ɔ ɡ l i f"]},
   {"id": "hmuet_heroines_guard", "category": "h_muet_guard", "text": "Les héroïnes du roman restent inoubliables.", "expect": ["l e z <sp> e ʁ"], "forbid": ["l e <sp> e ʁ"]},
 
   {"id": "lat_ex_aequo", "category": "latin_locution", "text": "Les deux équipes terminent ex aequo.", "expect": ["ɛ ɡ z <sp> e k w o"], "forbid": ["e k o"]},

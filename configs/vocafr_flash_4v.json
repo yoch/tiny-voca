@@ -1,0 +1,64 @@
+{
+  "sample_rate": 24000,
+  "hop": 256,
+  "n_fft": 1024,
+  "n_mels": 80,
+  "f0_min": 50.0,
+  "f0_max": 600.0,
+  "speakers": [
+    "camille",
+    "sophie",
+    "david",
+    "bruno"
+  ],
+  "voice_speeds": [
+    1.0,
+    1.0,
+    1.0,
+    1.16
+  ],
+  "vocab_size": 54,
+  "channels": 160,
+  "heads": 4,
+  "feedforward": 384,
+  "kernel": 7,
+  "encoder_layers": 4,
+  "prosody_layers": 2,
+  "acoustic_layers": 4,
+  "dropout": 0.1,
+  "predictor_channels": 128,
+  "prosody_blocks": [
+    "attn",
+    "convnext"
+  ],
+  "acoustic_blocks": [
+    "convnext:1",
+    "convnext:2",
+    "convnext:4",
+    "convnext:1"
+  ],
+  "duration_separable": true,
+  "norm_type": "layernorm",
+  "rope_layout": "half",
+  "synth_fft": 256,
+  "synth_hop": 64,
+  "noise_fft": 256,
+  "noise_hop": 64,
+  "cep_causal": 80,
+  "cep_anti": 16,
+  "noise_cep": 32,
+  "harmonic_limit": 0.47,
+  "max_tokens": 512,
+  "max_frames": 3000,
+  "mel_mean": -5.0,
+  "mel_scale": 5.0,
+  "energy_mean": -4.0,
+  "energy_scale": 2.0,
+  "pitch_reference_hz": 200.0,
+  "harmonic_mode": "pulse_vocos",
+  "harmonic_conv_fft": 512,
+  "vocos_band": [
+    8,
+    42
+  ]
+}

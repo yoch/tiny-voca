@@ -230,8 +230,7 @@ _NO_LIAISON_START = frozenset("aeiouyàâäéèêëîïôöùûüœæh")
 # Strict written-vowel onset (excluding h and y) for pre-vocalic schwa elision on "presque"/"quelque",
 # so aspirated-h words ("presque hors", "presque honteux") keep their schwa.
 _PREVOCALIC_SCHWA_START = "aeiouàâäéèêëîïôöùûüœæAEIOUÀÂÄÉÈÊËÎÏÔÖÙÛÜŒÆ"
-# Never a liaison after these words: "puis" (Qwen 35/37 and both Gemini voices without), "mais" (Gemini without before
-# pronouns, Qwen 9/10 without before prepositions), "êtes" (correct but stilted; Gemini without), "hors" (except "hors œuvre").
+# Never a liaison after these words: "puis", "mais", "êtes", "hors" (modern French omits archaic /ɔʁz/ in "hors œuvre").
 _NO_LIAISON_AFTER = frozenset(("puis", "mais", "êtes", "hors"))
 # A third-person plural verb in -ent (eSpeak reads the word alone without a final nasal vowel: "forment" [fɔʁm]) takes
 # no liaison ("forment une"), and neither does an -s/-x noun before it ("ses parents habitent").
@@ -968,7 +967,7 @@ def _no_liaison_pieces(piece):
                       and left not in _LIAISON_KEPT_AFTER)
             adverb = (right[:1] in _NO_LIAISON_START and left.isalpha()
                       and (left in _ADVERBS_MENT or (len(left) > 6 and _ADVERB_MENT_RE.search(left))))
-            conjunction = left in _NO_LIAISON_AFTER and right[:1] in _NO_LIAISON_START and not (left == "hors" and right == "œuvre")
+            conjunction = left in _NO_LIAISON_AFTER and right[:1] in _NO_LIAISON_START
             verb = (right[:1] in _NO_LIAISON_START and _is_verb_ent(left)) or (
                 len(left) >= 3 and left[-1] in "sx" and left.isalpha() and left not in _LIAISON_KEPT_AFTER
                 and right[:1] in _NO_LIAISON_START and (right in _VERB_FORMS_VOWEL or _is_verb_ent(right)))

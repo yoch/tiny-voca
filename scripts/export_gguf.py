@@ -53,10 +53,23 @@ def export_tiny_voca_gguf(
     g2p_ckpt: Path | None = None,
     quantize_q8: bool = True,
     f16_rest: bool = False,
+    voice_speeds: dict[str, float] | None = None,
 ) -> dict:
     model = load_model(tts_ckpt, device="cpu", check_frontend=False)
+    model_dict = model.config.to_dict()
+    if voice_speeds:
+        base = list(model.config.voice_speeds) if model.config.voice_speeds else [1.0] * len(model.config.speakers)
+        for name, val in voice_speeds.items():
+            if name not in model.config.speakers:
+                raise ValueError(f"Unknown speaker in voice_speeds: {name!r} (expected one of {model.config.speakers})")
+            fval = float(val)
+            if not (0.25 <= fval <= 4.0):
+                raise ValueError(f"Invalid voice speed for {name!r}: {fval}")
+            base[model.config.speakers.index(name)] = fval
+        if any(abs(x - 1.0) > 1e-6 for x in base):
+            model_dict["voice_speeds"] = base
     embedded = {
-        "config.json": json.dumps({"model": model.config.to_dict(), "vocab": SYMBOL_TO_ID}).encode("utf-8"),
+        "config.json": json.dumps({"model": model_dict, "vocab": SYMBOL_TO_ID}).encode("utf-8"),
     }
     kvs = [
         _pack_kv_u32("general.alignment", 32),
@@ -106,10 +119,12 @@ def export_tiny_voca_gguf(
         g2p_sha = hashlib.sha256(g2p_ckpt.read_bytes()).hexdigest()[:16]
         g2p_meta = torch.load(g2p_ckpt, map_location="cpu", weights_only=True)
         tn_ver = int(g2p_meta.get("micro_tn_version", MICRO_TN_VERSION))
+        r_stress = bool(g2p_meta.get("rhythmic_stress", False))
         g2p = load_g2p_checkpoint(g2p_ckpt, device="cpu")
         kvs.extend([
             _pack_kv_u32("g2p.frontend_version", FRONTEND_VERSION),
             _pack_kv_u32("g2p.micro_tn_version", tn_ver),
+            _pack_kv_u32("g2p.rhythmic_stress", 1 if r_stress else 0),
             _pack_kv_string("g2p.config_json", json.dumps(g2p.config.to_dict(), ensure_ascii=False)),
             _pack_kv_string("g2p.char_vocab_json", json.dumps(list(CHAR_VOCAB), ensure_ascii=False)),
             _pack_kv_string("g2p.ctc_pairs_json", json.dumps(list(CTC_ID_TO_PAIR))),
@@ -153,13 +168,21 @@ def main() -> None:
     p.add_argument("--g2p", type=Path, default=None, help="Optional FrenchG2P .pt checkpoint to bundle")
     p.add_argument("--f32", action="store_true", help="Export all tensors as float32")
     p.add_argument("--f16-rest", action="store_true", help="Quantize remaining 2D/3D weights (incl. vocoder/duration) to float16")
+    p.add_argument("--voice-speeds", default="", help="Optional comma-separated voice=speed defaults (e.g. bruno=1.16)")
     args = p.parse_args()
+    vs_map = None
+    if args.voice_speeds.strip():
+        vs_map = {}
+        for item in args.voice_speeds.split(","):
+            k, v = item.split("=", 1)
+            vs_map[k.strip()] = float(v.strip())
     stats = export_tiny_voca_gguf(
         args.checkpoint,
         args.output,
         g2p_ckpt=args.g2p,
         quantize_q8=not args.f32,
         f16_rest=args.f16_rest,
+        voice_speeds=vs_map,
     )
     print(json.dumps(stats, indent=2))
 

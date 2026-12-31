@@ -28,11 +28,13 @@ if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
 from g2p_fr_v4_data import (
+    ACRONYM_PHONES,
     EXTRA_H_ASPIRE_WORDS,
     LATIN_AND_FOREIGN_LOCUTIONS,
     LOANWORDS_CASED,
     LOANWORDS_EXACT,
     LOANWORDS_NOUN_VERB,
+    PROPER_NAME_OVERRIDES,
     V4TeacherResources,
 )
 
@@ -57,7 +59,7 @@ NATIVE_ACRONYMS = (
     "RIB", "IBAN", "JT", "TNT", "G7", "COP28", "CNIL", "DGCCRF", "IGN", "INRA",
     "INRIA", "INSERM", "CEA", "EDF", "GDF", "PME", "PMI", "RSA", "RER", "TER",
     "IRM", "IVG", "PIB", "CGU", "CGV", "CDI", "CDD", "SPA", "JO", "VIP", "BTP",
-    "BNP", "QG", "CPU", "GPU", "API", "TTS", "ASR", "USB", "SSD", "RAM", "SQL",
+    "BNP", "QG", "CPU", "GPU", "API", "TTS", "ASR", "USB", "SSD", "RAM", "SQL", "GGUF", "ONNX",
     "SSH", "XML", "CSV", "FAQ", "CSS", "HTML", "JSON", "CPAM", "CROUS", "MEDEF",
     "EHPAD", "CHU", "AVC", "OMS", "FBI", "CIA", "NSA", "IBM", "OVH", "VTC",
     "KGB", "CDG", "QCM", "OCDE", "AFP", "FMI", "BCE", "ANPE", "ARS", "CNI",
@@ -72,7 +74,7 @@ NATIVE_ACRONYMS = (
 VOWEL_START_ACRONYMS = frozenset({
     "ONU", "OMS", "OTAN", "UNESCO", "URSSAF", "INSEE", "INRIA", "INSERM",
     "EDF", "IRM", "IVG", "API", "ASR", "USB", "UE", "IA", "EHPAD", "AVC",
-    "IBM", "OVH", "OCDE", "AFP", "ANPE", "ARS", "OS", "IP", "IBAN", "HTML",
+    "IBM", "OVH", "OCDE", "AFP", "ANPE", "ARS", "OS", "IP", "IBAN", "HTML", "ONNX",
     "HTTP", "HTTPS", "FAQ", "FBI", "FMI", "HLM", "LLM", "MEDEF", "NSA",
     "RATP", "RER", "RGPD", "RSA", "SAV", "SMS", "SNCF", "SPA", "SQL", "SSD",
     "SSH", "SSL", "XML", "AI", "AR", "IT", "HR", "LR", "RN", "FO", "UK",
@@ -216,6 +218,10 @@ def _load_protected_guards() -> tuple[set[str], set[tuple[str, ...]]]:
         "tests/french_e02_prosody_sentences.json",
         "tests/french_g2p_v3_probe.json",
         "tests/french_g2p_v4_probe.json",
+        "tests/french_g2p_v41_probe.json",
+        "tests/french_g2p_v5_probe.json",
+        "tests/french_g2p_v5_rhythmic_probe.json",
+        "tests/french_g2p_v52_probe.json",
     ):
         path = ROOT / rel
         if not path.exists():
@@ -298,15 +304,38 @@ def _synthetic_sentences(rng: random.Random, count: int, v4_res: V4TeacherResour
     for turn in SHORT_TURNS:
         _try_add(turn)
 
-    # 1. Explicit coverage of every acronym, city, loanword, word hint (standalone + varied context).
-    all_acronyms = sorted(set(NATIVE_ACRONYMS) | set(_FR_ACRONYM_OVERRIDES) | {k.upper() for k in _EMAIL_LOCAL_INITIALISMS})
+    # 1. Explicit coverage of every acronym (standalone, elided, and diverse mid-sentence contexts so zero acronyms break in context).
+    all_acronyms = sorted(
+        set(NATIVE_ACRONYMS)
+        | set(ACRONYM_PHONES)
+        | set(_FR_ACRONYM_OVERRIDES)
+        | {k.upper() for k in _EMAIL_LOCAL_INITIALISMS}
+    )
     for acr in all_acronyms:
         _try_add(acr)
+        _try_add(f"{acr} !")
+        _try_add(f"{acr} ?")
         _try_add(f"{acr} {rng.choice(('reste', 'arrive', 'évolue', 'change', 'progresse'))} {rng.choice(_TIME_ADV)}.")
-        art = "l'" if acr in VOWEL_START_ACRONYMS else rng.choice(("le ", "la ", "un ", "une "))
+        is_vowel_acr = (acr[:1] in "AEIOUY" and acr in ACRONYM_PHONES) or (
+            acr in VOWEL_START_ACRONYMS and acr not in ACRONYM_PHONES
+        )
+        art = "l'" if is_vowel_acr else rng.choice(("le ", "la ", "un ", "une "))
         _try_add(f"Le rapport mentionne {art}{acr} {rng.choice(_TIME_ADV)}.")
         _try_add(f"L'équipe a vérifié {art}{acr} à {rng.choice(FR_CITIES_AND_NAMES)}.")
         _try_add(f"D'après {art}{acr}, la procédure reste identique.")
+        _try_add(f"Ce module {acr} fonctionne sans erreur.")
+        _try_add(f"Le dossier {acr} attend une réponse rapide.")
+        _try_add(f"Un système {acr} complet arrive demain.")
+        _try_add(f"Avec {acr}, le traitement devient plus rapide.")
+        _try_add(f"En mode {acr}, tout reste stable.")
+        _try_add(f"Les résultats {acr} confirment cette tendance.")
+        if is_vowel_acr:
+            _try_add(f"L'{acr} apporte une nouvelle approche {rng.choice(_TIME_ADV)}.")
+            _try_add(f"Des normes d'{acr} guident ce chantier.")
+            _try_add(f"Un {acr} moderne et des {acr} récents évoluent.")
+        else:
+            _try_add(f"Un {acr} moderne et des {acr} récents évoluent.")
+            _try_add(f"Le {acr} apporte une nouvelle approche {rng.choice(_TIME_ADV)}.")
 
     loan_ctx_templates = (
         lambda w: f"{rng.choice(FIRST_NAMES)} a évoqué {w} {rng.choice(_TIME_ADV)}.",
@@ -321,6 +350,9 @@ def _synthetic_sentences(rng: random.Random, count: int, v4_res: V4TeacherResour
         lambda w: f"Tout le monde connaît {w} dans ce secteur.",
         lambda w: f"Cet exposé compare {w} aux solutions classiques.",
         lambda w: f"Ils ont choisi {w} pour ce chantier {rng.choice(_TIME_ADV)}.",
+        lambda w: f"Le {w} confirme ce résultat {rng.choice(_TIME_ADV)}.",
+        lambda w: f"Ce {w} montre un réel progrès à {rng.choice(FR_CITIES_AND_NAMES)}.",
+        lambda w: f"Un {w} précis reste utile pour l'équipe.",
     )
     for w in sorted(set(LOANWORDS_AND_TRICKY) | set(_FRENCH_WORD_HINTS) | set(LOANWORDS_EXACT) | set(LOANWORDS_CASED)):
         _try_add(w)
@@ -358,9 +390,18 @@ def _synthetic_sentences(rng: random.Random, count: int, v4_res: V4TeacherResour
         for det in ("un", "le", "ce", "son", "un bon", "un nouveau", "un vrai", "notre", "votre", "quel"):
             _try_add(f"{rng.choice(FIRST_NAMES)} a préparé {det} {w_nv} {rng.choice(_TIME_ADV)}.")
             _try_add(f"À {rng.choice(FR_CITIES_AND_NAMES)}, on examine {det} {w_nv} ce soir.")
-        for vaux in ("va", "peut", "veut", "doit", "pour", "sans", "ne pas", "va le", "peut la", "pour les"):
+            _try_add(f"L'équipe active {det} {w_nv} {rng.choice(('principal', 'latéral', 'neuf', 'moderne', 'puissant', 'complet'))} {rng.choice(_TIME_ADV)}.")
+        for vaux in (
+            "va", "peut", "veut", "doit", "pour", "sans", "ne pas", "va pas", "va surtout pas",
+            "peut pas", "va le", "peut la", "pour les",
+            "ne doit pas", "ne peut pas", "ne veut pas", "ne va pas", "ne pourra pas",
+        ):
             _try_add(f"Cette équipe {vaux} {w_nv} le dossier à {rng.choice(FR_CITIES_AND_NAMES)}.")
             _try_add(f"{rng.choice(FIRST_NAMES)} {vaux} {w_nv} avant demain.")
+        # Dual-clause noun-vs-verb contrast in the same sentence (teaches local context disambiguation)
+        for neg_mod in ("ne doit pas", "ne peut pas", "ne veut pas", "va bientôt", "peut aussi"):
+            _try_add(f"Un {w_nv} {neg_mod} {w_nv} ce {rng.choice(('bâtiment', 'studio', 'bureau', 'chantier', 'projet', 'serveur'))} {rng.choice(_TIME_ADV)}.")
+            _try_add(f"Ce {w_nv} latéral {neg_mod} {w_nv} le système à {rng.choice(FR_CITIES_AND_NAMES)}.")
 
     # V4 Wiktionary-audited h-aspiré words (188+ nouns/adjectives + modern h-aspiré loanwords)
     if v4_res is not None:
@@ -393,11 +434,242 @@ def _synthetic_sentences(rng: random.Random, count: int, v4_res: V4TeacherResour
         _try_add(f"Notre {rng.choice(('train', 'équipe', 'maison', 'projet'))} arrive, et cette clé est la nôtre ; votre {rng.choice(('valise', 'place', 'dossier'))} ressemble au vôtre.")
         _try_add(f"Les dix-huitièmes journées de {rng.choice(FR_CITIES_AND_NAMES)} et le vingt-huitième chapitre suivent les huitièmes de finale.")
 
+    # V4.1 curated overrides coverage (every fixed word standalone + diverse natural French contexts)
+    if v4_res is not None and getattr(v4_res, "v41_overrides", None):
+        v41_ctx = (
+            lambda w: f"{rng.choice(FIRST_NAMES)} a mentionné {w} {rng.choice(_TIME_ADV)}.",
+            lambda w: f"À {rng.choice(FR_CITIES_AND_NAMES)}, on parle souvent de {w}.",
+            lambda w: f"Dans ce texte, le mot {w} apparaît clairement.",
+        )
+        v41_det_ctx = (
+            lambda w: f"Le dossier traite de {w} et de ce {w} {rng.choice(_TIME_ADV)}.",
+            lambda w: f"Après la réunion, sur le {w} ou cette {w}, tout reste clair.",
+            lambda w: f"Voici un {w} cité à {rng.choice(FR_CITIES_AND_NAMES)}.",
+            lambda w: f"Cet {w} ou la {w} retient l'attention {rng.choice(_TIME_ADV)}.",
+        )
+        for w in sorted(v4_res.v41_overrides):
+            _try_add(w)
+            _try_add(rng.choice(v41_ctx)(w))
+            _try_add(rng.choice(v41_det_ctx)(w))
+            _try_add(f"Note sur {w} à {rng.choice(FR_CITIES_AND_NAMES)}.")
+            # Explicit liaison frames for vowel/mute-h patched words (number-aware: never "des <sing>"!)
+            ph = v4_res.v41_overrides[w]
+            if ph and ph[0] in ("a", "e", "i", "o", "u", "y", "ɑ̃", "ɛ̃", "ɔ̃", "œ̃", "ə", "ɛ", "ɔ", "ø", "œ"):
+                if not (v4_res.h_aspire_re and v4_res.h_aspire_re.match(w)):
+                    if w.endswith(("s", "x", "z")):
+                        _try_add(f"Des {w} et les {w} apparaissent à {rng.choice(FR_CITIES_AND_NAMES)} {rng.choice(_TIME_ADV)}.")
+                    else:
+                        _try_add(f"Un {w} et cet {w} apparaissent à {rng.choice(FR_CITIES_AND_NAMES)} {rng.choice(_TIME_ADV)}.")
+                        _try_add(f"En {w} ou sans {w}, mon {w} fonctionne.")
+
+    # V4.2 liaison reinforcement for vowel-initial loanwords (number-aware!) + negative "ne ... en ... plus ?"
+    for w, ph in sorted(LOANWORDS_EXACT.items()):
+        if ph and ph[0] in ("a", "e", "i", "o", "u", "y", "ɑ̃", "ɛ̃", "ɔ̃", "œ̃", "ə", "ɛ", "ɔ", "ø", "œ") and w not in EXTRA_H_ASPIRE_WORDS:
+            if not (v4_res and v4_res.h_aspire_re and v4_res.h_aspire_re.match(w)):
+                if w.endswith(("s", "x", "z")):
+                    _try_add(f"Des {w} et les {w} de {rng.choice(FIRST_NAMES)} arrivent {rng.choice(_TIME_ADV)}.")
+                else:
+                    _try_add(f"Un {w} et cet {w} de {rng.choice(FIRST_NAMES)} arrivent {rng.choice(_TIME_ADV)}.")
+    for _ in range(25):
+        _try_add(f"Il ne {rng.choice(('nous', 'vous', 'lui', 'leur', 'm\''))} en {rng.choice(('reste', 'faut', 'donne', 'propose'))} plus ?")
+        _try_add(f"Je n'en {rng.choice(('veux', 'demande', 'prends', 'garde'))} plus, et elle n'en a plus.")
+
+    # V4.1 + V5 surgical reinforcement: BOS/contextual IA, proper names, Saint-<vowel>, etc., sentence-final l'est,
+    # positive vs negative "en ... plus.", d'eux/des deux + verb, je/tu <verb-s>, chut, prompt, -ses/-ces + vowel.
+    for _ in range(30):
+        _try_add(f"IA {rng.choice(('vocale', 'locale', 'embarquée', 'libre', 'ouverte', 'moderne'))} : {rng.choice(FIRST_NAMES)} présente le bilan à {rng.choice(FR_CITIES_AND_NAMES)}.")
+        _try_add(f"IA et {rng.choice(('robotique', 'données', 'réseaux', 'calcul', 'audio'))} progressent {rng.choice(_TIME_ADV)}.")
+        _try_add(f"En IA, {rng.choice(FIRST_NAMES)} développe une IA embarquée à {rng.choice(FR_CITIES_AND_NAMES)}.")
+        _try_add(f"L'IA générative et l'IA vocale évoluent {rng.choice(_TIME_ADV)}.")
+        _try_add(f"{rng.choice(('Mode', 'Version', 'Système', 'Module', 'Projet'))} IA.")
+        _try_add(f"Le manager de {rng.choice(FR_CITIES_AND_NAMES)} et un manager expérimenté valident le plan.")
+        _try_add(f"Contactez {rng.choice(('dpo', 'rh', 'sav', 'info'))}@{rng.choice(('societe', 'cabinet', 'agence', 'portail'))}.fr {rng.choice(_TIME_ADV)}.")
+        _try_add(f"Rien de plus « {rng.choice(('clair', 'simple', 'vrai', 'juste', 'fort', 'doux', 'propre'))} » selon {rng.choice(FIRST_NAMES)}.")
+        # E01 sym_25: etc. / et cetera reinforcement (both mid-list AND BOS so bare "etc." -> /ɛ t s e t e ʁ a/)
+        _try_add(f"Des {rng.choice(('pommes', 'livres', 'cartes', 'outils', 'dossiers'))}, des {rng.choice(('poires', 'cahiers', 'notes', 'plans', 'câbles'))}, etc.")
+        _try_add(f"{rng.choice(('Pommes', 'Livres', 'Bleu', 'Rouge', 'Lundi', 'Mardi', 'Chats', 'Chiens'))}, {rng.choice(('poires', 'cahiers', 'vert', 'jaune', 'mercredi', 'jeudi', 'oiseaux', 'lapins'))}, etc.")
+        _try_add(f"Etc., {rng.choice(('la liste continue', 'tout s\'enchaîne', 'nous verrons demain', 'le dossier reste ouvert', 'cela suffit largement'))}.")
+        _try_add(f"Et cetera, {rng.choice(('tout continue', 'la suite attend', 'chacun comprend', 'rien ne manque', 'le reste suivra'))} {rng.choice(_TIME_ADV)}.")
+        _try_add(f"Paris, Lyon, {rng.choice(FR_CITIES_AND_NAMES)}, et cetera.")
+        # E01 homo_03: sentence-final & bare "l'est" vs "à l'est"
+        _try_add(f"Oui, {rng.choice(('elle', 'mon frère', 'ma sœur', 'ce texte', 'cet ami', 'son frère', 'cette idée'))} l'est.")
+        _try_add(f"{rng.choice(('Elle', 'Ce projet', 'Ce tarif', 'Mon voisin', 'Sa maison'))} l'est !")
+        _try_add(f"Est-ce vrai ? {rng.choice(('Elle', 'Ce point', 'Ton frère', 'Mon collègue'))} l'est")
+        # V3 liais_des_deux_a + Chacun d'eux a + un/deux en <no-liaison>
+        _try_add(f"Lequel des {rng.choice(('deux', 'trois', 'six', 'dix'))} a {rng.choice(('tort', 'gagné', 'répondu', 'choisi', 'parlé', 'signé', 'compris', 'agi', 'tenté'))} ?")
+        _try_add(f"Chacun d'eux a {rng.choice(('signé', 'parlé', 'choisi', 'compris', 'accepté', 'réussi', 'attendu'))} {rng.choice(_TIME_ADV)}.")
+        _try_add(f"Beaucoup d'eux {rng.choice(('arrivent', 'aiment', 'attendent', 'écoutent', 'entrent', 'ont compris'))} à {rng.choice(FR_CITIES_AND_NAMES)}.")
+        _try_add(f"{rng.choice(('Gardez-en', 'Apportez-en', 'Ajoutez-en', 'Choisissez-en', 'Laissez-en', 'Commandez-en'))} un ou deux en {rng.choice(('réserve', 'avance', 'stock', 'vitrine', 'cuisine', 'doublon'))}.")
+        _try_add(f"{rng.choice(('Gardez-en', 'Apportez-en', 'Ajoutez-en', 'Laissez-en'))} deux ou trois en {rng.choice(('plus', 'réserve', 'avance', 'stock'))}.")
+        # V5.1 cake/steak/break plural & singular reinforcement (guards against cupcake/pancake /ɛjk/ bleed)
+        _try_add(f"Deux cakes au {rng.choice(('citron', 'chocolat', 'miel', 'beurre'))}, un cake aux fruits et des cakes maison pour {rng.choice(FIRST_NAMES)}.")
+        _try_add(f"Trois steaks {rng.choice(('grillés', 'chauds', 'frais'))}, un break {rng.choice(('rapide', 'mérité', 'court'))} et des breaks à {rng.choice(FR_CITIES_AND_NAMES)}.")
+        # V5.1 compound hyphenated acronyms: <prefix>-<ACRONYM> and <ACR1>-<ACR2>
+        pfx = rng.choice((
+            "anti", "pro", "post", "co", "cyber", "néo", "ex", "multi", "sous", "hyper",
+            "micro", "mini", "pré", "non", "auto", "bio", "géo", "méta", "super", "trans", "éco", "inter",
+        ))
+        acr_p = rng.choice(("IA", "UE", "RGPD", "PDG", "OTAN", "URSS", "GPU", "CPU", "API", "SD", "CDI", "TTS", "ADN", "GPS", "LLM", "TVA", "SNCF", "ONU"))
+        _try_add(f"Un {rng.choice(('discours', 'rapport', 'projet', 'module', 'débat', 'texte', 'plan'))} {pfx}-{acr_p} circule à {rng.choice(FR_CITIES_AND_NAMES)} {rng.choice(_TIME_ADV)}.")
+        _try_add(f"{rng.choice(FIRST_NAMES)} étudie une approche {pfx}-{acr_p} avec son équipe.")
+        a1, a2 = rng.choice((
+            ("UI", "UX"), ("API", "CLI"), ("CPU", "GPU"), ("PDF", "CSV"), ("SSH", "SSL"),
+            ("HTML", "CSS"), ("TTS", "ASR"), ("CDI", "CDD"), ("CGU", "CGV"), ("IA", "UE"),
+            ("CD", "DVD"), ("USB", "SSD"), ("RAM", "CPU"), ("VR", "AR"), ("VF", "VO"),
+            ("PME", "PMI"), ("EDF", "GDF"), ("RER", "TER"), ("HTTP", "HTTPS"), ("XML", "JSON"),
+        ))
+        _try_add(f"Le pôle {a1}-{a2} et l'équipe {a1}-{a2} travaillent à {rng.choice(FR_CITIES_AND_NAMES)} {rng.choice(_TIME_ADV)}.")
+        _try_add(f"{rng.choice(FIRST_NAMES)} compare {a1}-{a2} dans un dossier technique.")
+
+    # V5.1 balanced punctuated positive vs negative "en <verb> plus." across EVERY subject (fixes Vous en prenez plus.)
+    for subj_p, subj_neg, v_choices in (
+        ("J'en", "Je n'en", ("veux", "voudrais", "prends", "demande", "garde", "propose", "offre")),
+        ("Tu en", "Tu n'en", ("veux", "voudrais", "prends", "demandes", "gardes", "proposes", "offres")),
+        ("Il en", "Il n'en", ("veut", "voudrait", "prend", "demande", "garde", "propose", "offre")),
+        ("Elle en", "Elle n'en", ("veut", "voudrait", "prend", "demande", "garde", "propose", "offre")),
+        ("On en", "On n'en", ("veut", "voudrait", "prend", "demande", "garde", "propose", "offre")),
+        ("Nous en", "Nous n'en", ("voulons", "voudrions", "prenons", "demandons", "gardons", "proposons")),
+        ("Vous en", "Vous n'en", ("voulez", "voudriez", "prenez", "demandez", "gardez", "proposez", "offrez")),
+        ("Ils en", "Ils n'en", ("veulent", "voudraient", "prennent", "demandent", "gardent", "offrent")),
+        ("Elles en", "Elles n'en", ("veulent", "voudraient", "prennent", "demandent", "gardent", "offrent")),
+    ):
+        for vp in v_choices:
+            for end_p in (".", " !", " ?"):
+                _try_add(f"{subj_p} {vp} plus{end_p}")
+                _try_add(f"{subj_neg} {vp} plus{end_p}")
+                _try_add(f"{rng.choice(('Oui,', 'Vraiment,', 'Finalement,'))} {subj_p.lower()} {vp} plus{end_p}")
+                _try_add(f"{rng.choice(('Non,', 'Désolé,', 'Finalement,'))} {subj_neg.lower()} {vp} plus{end_p}")
+
+    # V5.1 rhythmic syntactic-boundary natural French templates (exercises stress=1 vs stress=2 clause/PP boundaries
+    # cleanly without touching any probe sentence; 100% standard French for both dropin and rhythmic models)
+    for _ in range(45):
+        # 1. Relative clause verb followed directly by matrix verb (syntactic boundary: both keep stress=1)
+        _try_add(
+            f"Les {rng.choice(('chats', 'chiens', 'oiseaux', 'trains', 'clients', 'marins', 'athlètes', 'élèves', 'voisins', 'chanteurs'))} "
+            f"qui {rng.choice(('dorment', 'passent', 'parlent', 'marchent', 'écoutent', 'arrivent', 'travaillent', 'attendent', 'voyagent', 'rient'))} "
+            f"{rng.choice(('ronronnent', 'accélèrent', 'répondent', 'repartent', 'applaudissent', 'souriront', 'avancent', 'chantent', 'hésitent', 'restent'))}."
+        )
+        # 2. Fronted temporal NP + proper-noun subject without comma + verb (all three keep stress=1)
+        _try_add(
+            f"{rng.choice(('Ce lundi', 'Ce mardi', 'Ce jeudi', 'Ce soir', 'Hier soir', 'Demain matin', 'Cette semaine', 'Cet hiver'))} "
+            f"{rng.choice(('Claire', 'Lucas', 'Camille', 'Thomas', 'Nora', 'Julien', 'Sarah', 'Romain', 'Léa', 'Antoine'))} "
+            f"{rng.choice(('arrive', 'repart', 'travaille', 'répond', 'voyage', 'cuisine', 'dessine', 'étudie', 'écoute', 'termine'))}."
+        )
+        # 3. Verb + direct object NP + à + proper noun (object NP ends its rhythmic group -> stress=1)
+        _try_add(
+            f"{rng.choice(('Il', 'Elle', 'On'))} "
+            f"{rng.choice(('offre', 'prête', 'envoie', 'montre', 'remet', 'confie', 'raconte', 'laisse', 'apporte'))} "
+            f"{rng.choice(('un bouquet', 'ce dossier', 'la lettre', 'le carnet', 'un cadeau', 'une carte', 'ce plan', 'le billet'))} "
+            f"à {rng.choice(('Camille', 'Thomas', 'Julien', 'Sarah', 'Claire', 'Romain', 'Antoine', 'Nora', 'Léa', 'Baptiste'))}."
+        )
+    # 4. Verb + indirect object aux/au NP + des NP (strict singular/plural agreement; indirect object ends rhythmic group -> stress=1)
+    for _ in range(35):
+        _try_add(
+            f"{rng.choice(('Il', 'Elle'))} {rng.choice(('offre', 'prête', 'apporte', 'distribue', 'remet', 'envoie', 'laisse'))} "
+            f"aux {rng.choice(('voisins', 'élèves', 'clients', 'invités', 'marins', 'artisans', 'joueurs', 'voyageurs'))} "
+            f"des {rng.choice(('fruits', 'cahiers', 'billets', 'verres', 'outils', 'cartes', 'fleurs', 'notes', 'plans'))}."
+        )
+        _try_add(
+            f"{rng.choice(('Ils', 'Elles'))} {rng.choice(('offrent', 'prêtent', 'apportent', 'distribuent', 'remettent', 'envoient', 'laissent'))} "
+            f"aux {rng.choice(('voisins', 'élèves', 'clients', 'invités', 'marins', 'artisans', 'joueurs', 'voyageurs'))} "
+            f"des {rng.choice(('fruits', 'cahiers', 'billets', 'verres', 'outils', 'cartes', 'fleurs', 'notes', 'plans'))}."
+        )
+        # Contrastive positive internal-stress phrases (noun+adj, adj+noun, propn pair, title+name)
+        _try_add(
+            f"Les {rng.choice(('tomates', 'pommes', 'feuilles', 'pierres', 'fleurs', 'routes', 'maisons'))} "
+            f"{rng.choice(('rouges', 'vertes', 'blanches', 'sèches', 'fraîches', 'longues', 'calmes'))} "
+            f"{rng.choice(('attendent', 'mûrissent', 'brillent', 'changent', 'restent', 'plaisent'))}."
+        )
+        _try_add(
+            f"Le {rng.choice(('docteur', 'professeur', 'capitaine', 'inspecteur', 'directeur'))} "
+            f"{rng.choice(('Durand', 'Bernard', 'Laurent', 'Morel', 'Girard', 'Mercier', 'Fournier'))} "
+            f"habite {rng.choice(('rue', 'avenue', 'place', 'boulevard'))} "
+            f"{rng.choice(('Hugo', 'Voltaire', 'Gambetta', 'Molière', 'Zola', 'Carnot', 'Foch'))}."
+        )
+
+    for _ in range(30):
+        # V4.1/V5 je/tu <verb-s> + vowel (no archaic /z/ liaison)
+        _try_add(f"Je {rng.choice(('prends', 'fais', 'sais', 'ressens', 'comprends', 'surprends', 'rends', 'vends', 'tiens', 'viens', 'mets', 'vois'))} {rng.choice(('un café', 'une pause', 'un livre', 'un ami', 'un moment', 'à temps', 'au bureau', 'en avance'))} {rng.choice(_TIME_ADV)}.")
+        _try_add(f"Tu {rng.choice(('vas', 'fais', 'prends', 'ferais', 'sirotes', 'comprennes', 'attends', 'entends'))} {rng.choice(('à la gare', 'au marché', 'un café', 'une pause', 'un verre', 'ici'))} {rng.choice(_TIME_ADV)}.")
+        # V5 chut interjection vs passé simple verb + prompt adj vs AI noun
+        _try_add(f"Chut ! {rng.choice(FIRST_NAMES)} dort dans la pièce voisine.")
+        _try_add(f"Chut, écoutez bien ce qui arrive {rng.choice(_TIME_ADV)}.")
+        _try_add(f"{rng.choice(('Il', 'Elle', 'On'))} chut brutalement devant l'escalier {rng.choice(_PLACES)}.")
+        _try_add(f"Nous lui souhaitons un prompt {rng.choice(('rétablissement', 'retour', 'secours', 'succès'))} ; il est prompt à réagir.")
+        _try_add(f"Ce prompt {rng.choice(('précis', 'court', 'clair', 'technique', 'à tester', 'à vérifier'))} guide bien le modèle.")
+        _try_add(f"Porter {rng.choice(('un casque', 'une veste', 'plainte', 'ce colis', 'des gants'))} reste obligatoire {rng.choice(_TIME_ADV)}.")
+        # V5 Saint-<vowel> cities & places + chef-d'œuvre / rock-'n-roll / ouïe / -ses/-ces + vowel
+        st_place = rng.choice((
+            "Saint-Étienne", "Saint-Antoine", "Saint-Ouen", "Saint-André", "Saint-Amand",
+            "Saint-Aubin", "Saint-Hilaire", "Saint-Émilion", "Saint-Honoré", "Saint-Esprit",
+            "Saint-Exupéry", "Saint-Omer", "Saint-Eustache",
+        ))
+        _try_add(f"{rng.choice(FIRST_NAMES)} se rend à {st_place} {rng.choice(_TIME_ADV)}.")
+        _try_add(f"Un superbe chef-d'œuvre ainsi que trois chefs-d'œuvre exposés près de {st_place}.")
+        _try_add(f"Des {rng.choice(('ressources', 'circonstances', 'sources', 'espèces', 'masses', 'agences', 'forces', 'faiblesses', 'grosses entreprises'))} {rng.choice(('immenses', 'impossibles', 'abondantes', 'ouvertes', 'importantes', 'anciennes', 'énergétiques'))} évoluent.")
+
+    # V5 curated proper names (French 'th' names & international '-er' names)
+    for pn in sorted(PROPER_NAME_OVERRIDES):
+        _try_add(pn)
+        _try_add(f"{pn} travaille à {rng.choice(FR_CITIES_AND_NAMES)} {rng.choice(_TIME_ADV)}.")
+        _try_add(f"Nous avons parlé de {pn} avec {rng.choice(FIRST_NAMES)}.")
+        if pn[:1].lower() in "aeéèêiîoôuûy":
+            _try_add(f"L'histoire d'{pn} fascine tout le monde.")
+            _try_add(f"On dit qu'{pn} arrive demain matin.")
+
     for city in FR_CITIES_AND_NAMES:
         _try_add(city)
         c2 = rng.choice(FR_CITIES_AND_NAMES)
         _try_add(f"Le car relie {city} à {c2} chaque {rng.choice(('lundi', 'mardi', 'jeudi', 'samedi'))}.")
         _try_add(f"{rng.choice(FIRST_NAMES)} séjourne à {city} {rng.choice(_TIME_ADV)}.")
+
+    # V5.3 Positive Syntactic Liaison Grammar contrastive reinforcement (Classes A-I + Ben/bit):
+    # Deliberately uses varied fresh vocabulary so zero sentences overlap tests/french_liaison_exhaustive.json!
+    for _ in range(45):
+        city = rng.choice(FR_CITIES_AND_NAMES)
+        fn = rng.choice(FIRST_NAMES)
+        tadv = rng.choice(_TIME_ADV)
+        # Class A: "de son" DET vs "un/ce son / prise de son / changement de ton" NOUN, elided fused forms, "les leurs", "l'un/chacun"
+        son_obj = rng.choice(("histoire", "agenda", "analyse", "équipe", "offre", "avoir", "excellente idée", "enquête", "activité", "expérience"))
+        _try_add(f"{fn} parle de son {son_obj} et même son {rng.choice(('album', 'article', 'accord', 'atelier'))} à {city}.")
+        _try_add(f"Ce son {rng.choice(('étrange', 'aigu', 'ample', 'intense'))} et un son {rng.choice(('harmonieux', 'électrique', 'étouffé'))} surprennent ; une prise de son {rng.choice(('originale', 'admirable'))} change le ton {rng.choice(('est', 'était'))} posé.")
+        _try_add(f"Jusqu'aux {rng.choice(('élections', 'îles', 'alpes', 'archives', 'extrémités'))}, jusqu'en {rng.choice(('octobre', 'avril', 'été', 'hiver'))}, lorsqu'on {rng.choice(('arrive', 'écoute', 'avance'))} et puisqu'ils ont {rng.choice(('accepté', 'réussi', 'voté'))}, les leurs attendent.")
+        _try_add(f"Chacun {rng.choice(('a répondu', 'arrive', 'attend', 'écoute'))}, quelqu'un {rng.choice(('a parlé', 'entre'))}, et l'un {rng.choice(('est parti', 'a choisi', 'écoute'))} l'un après l'autre à {city}.")
+        _try_add(f"À toutes {rng.choice(('heures', 'époques', 'allures'))}, de toutes {rng.choice(('origines', 'espèces'))} et dans diverses {rng.choice(('activités', 'actions', 'écoles'))}, {fn} travaille.")
+        # Class B: proclitics vs post-prepositional tonic pronouns, inversions, imperatives, dont/auxquels
+        _try_add(f"Pour nous {rng.choice(('aider', 'éclairer', 'orienter', 'accompagner'))} et sans vous en {rng.choice(('parler', 'informer', 'occuper'))}, {fn} appelle {tadv}.")
+        _try_add(f"Chacun de nous {rng.choice(('a compris', 'est venu', 'attend'))}, l'un de vous {rng.choice(('est prêt', 'a gagné'))} et la plupart d'entre elles {rng.choice(('ont signé', 'arrivent'))}.")
+        _try_add(f"C'est pour vous en {rng.choice(('particulier', 'avance', 'général'))}, pour nous {rng.choice(('impossible', 'évident', 'utile'))}, pour elles {rng.choice(('uniquement', 'également', 'aussi'))} et chez nous elle {rng.choice(('dort', 'travaille', 'lit'))}.")
+        _try_add(f"Est-on {rng.choice(('allé', 'entré', 'arrivé', 'obligé'))} là-bas ? Peut-on {rng.choice(('entrer', 'avancer', 'essayer'))} ? A-t-on {rng.choice(('idée', 'envoyé', 'essayé'))} ? Ont-elles {rng.choice(('été', 'appris', 'ouvert'))} ?")
+        _try_add(f"Prends-en {rng.choice(('encore', 'un peu', 'une part'))}, allez-vous-en {rng.choice(('avant midi', 'aussitôt'))}, prends-les {rng.choice(('avec toi', 'ici'))} et laissez-nous {rng.choice(('entrer', 'avancer'))}.")
+        _try_add(f"Le projet dont {rng.choice(('il parle', 'elle rêve', 'on discute', 'un expert parle'))} et les dossiers sur lesquels {rng.choice(('il travaille', 'on enquête'))} avancent.")
+        # Class C: vigesimal numerals 78/79/81/98/99, cent + NOUN vs cent un/onze/pour cent, clock times, six/dix/huit
+        _try_add(f"Il a {rng.choice(('81', '78', '79', '98', '99'))} ans, elle a {rng.choice(('79', '99', '98'))} heures, et cela coûte {rng.choice(('100', '200', '22', '56'))} euros à {city}.")
+        _try_add(f"Cent {rng.choice(('arbres', 'amis', 'élèves', 'exemplaires', 'invités', 'euros'))} et deux {rng.choice(('Américains', 'Espagnols', 'Italiens'))}, mais cent un {rng.choice(('dossiers', 'candidats'))}, cent onze {rng.choice(('pages', 'élèves'))} et cent pour cent {rng.choice(('utile', 'efficace'))}.")
+        _try_add(f"La séance débute vers {rng.choice(('7h20', '8h20', '9h20', '10h20', '14h20', '16h20', '18h20', '19h20', '20h20', '21h20'))} et {rng.choice(('un taxi', 'une navette', 'un bus', 'une amie', 'un tram', 'elle rejoint', 'il repart', 'un collègue', 'le jeudi midi', 'le dimanche soir'))} attend près du boulevard Pasteur.")
+        _try_add(f"Le {rng.choice(('21 août', '21 septembre', '21 octobre', '21 avril', '21 mars', '21 novembre'))}, {rng.choice(('vingt et un participants', 'vingt et une participantes', 'vingt et un dossiers', 'vingt et une étapes'))} passent vers {rng.choice(('14h42', '16h42', '18h21', '19h21'))} au {rng.choice(('18', '12', '34'))} avenue Pasteur.")
+        _try_add(f"Six {rng.choice(('héros', 'haricots', 'hangars', 'halls', 'hiboux', 'haches'))}, dix {rng.choice(('haricots', 'héros', 'hiboux', 'hangars', 'halls'))} et huit {rng.choice(('héros', 'hangars', 'hiboux', 'haricots'))}, mais le {rng.choice(('6 avril', '10 octobre', '20 août', '18 avril'))} et neuf {rng.choice(('euros', 'amis', 'articles'))}.")
+        # Class E: prenominal adj (bon/ancien/divin/gentil/aimables/premier) vs noun homographs & postnominal adj
+        _try_add(f"Un bon {rng.choice(('ami', 'accord', 'atelier', 'exemple', 'élan', 'endroit'))}, un divin {rng.choice(('enfant', 'air', 'apaisement', 'ouvrage'))}, un gentil {rng.choice(('enfant', 'animal', 'ami', 'élève', 'invité', 'accueil', 'oiseau', 'ours', 'espoir', 'artisan', 'étudiant', 'oncle', 'âne', 'habitant', 'homme', 'hôte', 'artiste'))}, l'ancien {rng.choice(('élève', 'immeuble', 'accord', 'atelier', 'ingénieur'))} et l'excellent {rng.choice(('article', 'ouvrage', 'album'))}.")
+        _try_add(f"Ses aimables {rng.choice(('enfants', 'invités', 'hôtes'))}, de très aimables {rng.choice(('voisins', 'élèves', 'amis'))} et de beaux {rng.choice(('yeux', 'arbres', 'ouvrages'))} à {city}.")
+        _try_add(f"C'est un moyen {rng.choice(('efficace', 'idéal', 'économique', 'adapté'))}, un faux {rng.choice(('évident', 'absurde'))} et le dernier {rng.choice(('est prêt', 'éliminé', 'arrive'))} ; des tarifs spéciaux {rng.choice(('été', 'automne'))} comme hiver.")
+        _try_add(f"Le secteur des jeux {rng.choice(('musicaux', 'éducatifs', 'originaux'))} est solide et les joueurs {rng.choice(('français', 'anglais', 'espagnols'))} arrivent {tadv}.")
+        # Class F: neg "ne...plus" vs deg "plus", "bien" narrow vs "bien avant/après", "tout" idioms vs completed obj
+        _try_add(f"Elle n'est plus {rng.choice(('utile', 'active', 'ouverte', 'à l\'aise'))}, ce n'est plus {rng.choice(('admis', 'autorisé', 'accepté'))}, alors que cela reste plus {rng.choice(('utile', 'aimable', 'accessible'))} et toujours plus {rng.choice(('clair', 'rapide'))}.")
+        _try_add(f"Profites-en bien {rng.choice(('avant', 'après', 'aussi', 'ensemble'))}, il mange trop {rng.choice(('avant', 'après', 'ici'))}, jamais ils n'ont parfois été assez {rng.choice(('étroites', 'attentifs'))}, d'ailleurs un ami arrive et beaucoup ont essayé.")
+        _try_add(f"Il a tout à fait {rng.choice(('raison', 'compris', 'réussi'))}, il a tout à coup {rng.choice(('souri', 'compris'))}, il a mangé tout en {rng.choice(('parlant', 'marchant', 'écoutant'))}, elle a tout aussi bien {rng.choice(('compris', 'joué'))}, tout a changé et c'est tout ou rien.")
+        _try_add(f"Il a tout {rng.choice(('avant de partir', 'après midi', 'avec lui'))}, tous ont {rng.choice(('répondu', 'accepté', 'voté'))} et toutes étaient {rng.choice(('prêtes', 'absentes', 'invitées'))}.")
+        # Class G & H: copula before "et", "ont", "quand un/il/est-ce", "de mieux en mieux", "nuit et jour", "il fait" vs "il a fait"
+        _try_add(f"Je sais ce qu'il est et ce qu'il {rng.choice(('pense', 'fait', 'dit'))}, mais ils ont {rng.choice(('un projet', 'été avertis', 'eu raison'))}, c'était un {rng.choice(('triomphe', 'rêve', 'espoir'))} jadis à {city}.")
+        _try_add(f"Quand {rng.choice(('il arrive', 'on parle', 'un ami entre', 'est-ce qu\'on part'))}, quant à {rng.choice(('elle', 'eux'))}, comment allez-vous ? D'un commun accord, nuit et jour, de mieux en mieux.")
+        _try_add(f"Il fait {rng.choice(('appel', 'attention', 'honneur'))} au jury, mais il a fait {rng.choice(('attention', 'appel', 'une erreur'))} et elle avait fait {rng.choice(('appel', 'attention'))} ; des affaires étrangères au {rng.choice(('dossier', 'sujet'))}.")
+        # Class I: h-muet vs h-aspiré (hall!), y-glides, acronyms (HLM/RER/NATO/PME vs ONG/USA/OGM)
+        h_muet = rng.choice(("homologues", "homonymes", "hallucinations", "honoraires", "huissiers", "héroïnes", "héroïsmes", "hiéroglyphes", "hebdos", "huîtres", "Hébreux", "hominidés", "hippocampes"))
+        h_asp = rng.choice(("halls", "héros", "haricots", "hiboux", "handicaps", "hangars", "hauts-lieux", "hackers", "youtubeurs", "yourtes", "yards"))
+        _try_add(f"Leurs {h_muet} et deux {h_muet} arrivent à {city}, mais les {h_asp}, des {h_asp}, un hall {rng.choice(('immense', 'ouvert'))}, un one-man-show et en Yougoslavie.")
+        _try_add(f"Des {rng.choice(('ONG', 'OGM', 'API', 'URL'))} aux USA, mais un {rng.choice(('RER', 'SMS', 'LLM'))}, des {rng.choice(('HLM', 'SNCF', 'PME', 'TGV'))} et les NATO.")
+        # Lexical bonus: "Ben oui !" vs "Big Ben", and "bit / bits" (/bit/)
+        _try_add(f"Ben {rng.choice(('oui', 'non', 'voyons', 'alors', 'tiens'))}, {fn} écoute bien ; devant l'horloge Big Ben, on transfère un bit et huit bits sur {rng.choice(('seize', 'trente-deux', 'soixante-quatre'))} bits.")
 
     # 2. Combinatorial homograph templates (strong balance on bare pronouns, bare final "plus", possessive "fils").
     homograph_templates = [
@@ -461,7 +733,9 @@ def _synthetic_sentences(rng: random.Random, count: int, v4_res: V4TeacherResour
         lambda: f"Là-haut, les huit {rng.choice(('randonneurs', 'cyclistes', 'musiciens', 'jardiniers'))} et les onze {rng.choice(('élèves', 'marins', 'peintres'))} partagent un yaourt et des haricots {rng.choice(('frais', 'blancs', 'verts'))}.",
         lambda: f"Le {rng.choice(('6', '10', '20', '26', 'six', 'dix', 'vingt'))} {rng.choice(('avril', 'août', 'octobre', 'novembre'))}, les {rng.choice(('deux', 'six', 'dix'))} ont {rng.choice(('signé', 'accepté', 'répondu', 'applaudi'))}, et {rng.choice(('deux amis', 'six euros', 'dix ans', 'neuf heures', 'neuf ans', 'vingt ans'))} comptent.",
         lambda: f"Entre ces {rng.choice(('deux', 'trois', 'quatre'))} candidats, lequel a {rng.choice(('gagné', 'répondu', 'choisi', 'compris'))} ? Deux ou trois en plus, tous les deux {rng.choice(('avancent', 'arrivent', 'repartent'))} {rng.choice(_TIME_ADV)}.",
+        lambda: f"Lequel des {rng.choice(('deux', 'trois', 'six', 'dix'))} {rng.choice(('a', 'est', 'arrive', 'accepte', 'écoute'))} {rng.choice(('déjà', 'ici', 'vite', 'tôt'))} ? Gardez-en un ou {rng.choice(('deux', 'trois'))} en {rng.choice(('plus', 'réserve', 'avance'))}.",
         lambda: f"Commandez vingt {rng.choice(('croissants', 'livres', 'cahiers', 'bouteilles', 'chaises', 'repas', 'billets', 'jours', 'personnes', 'places'))} et vraiment {rng.choice(('utile', 'important', 'incroyable', 'intéressant', 'un bon choix', 'une belle idée'))} pour ce projet hors œuvre.",
+        lambda: f"{rng.choice(FIRST_NAMES)} achète vingt {rng.choice(('pains', 'pommes', 'cartes', 'fleurs', 'stylos', 'verres', 'sacs', 'gâteaux'))} à {rng.choice(FR_CITIES_AND_NAMES)} {rng.choice(_TIME_ADV)}.",
         lambda: f"Bâtiment {rng.randint(1, 9)} {rng.choice(('A', 'B', 'C'))}, escalier {rng.randint(1, 5)} {rng.choice(('A', 'B'))}, porte {rng.randint(1, 20)} A : accès hors œuvre réservé.",
         lambda: f"({rng.choice(('Note', 'Remarque', 'Détail', 'Exemple', 'Suite', 'Rappel', 'Extrait', 'Avertissement'))} {rng.choice(('rapide', 'utile', 'importante', 'technique', 'finale', 'numéro ' + str(rng.randint(1, 40))))} à {rng.choice(FR_CITIES_AND_NAMES)}.)",
         lambda: f"({rng.choice(FIRST_NAMES)} {rng.choice(('précise', 'ajoute', 'confirme', 'indique', 'note'))} {rng.choice(('ce point', 'la date', 'le tarif', 'le résultat', 'la règle'))} {rng.choice(_TIME_ADV)})",
@@ -494,6 +768,14 @@ def _synthetic_sentences(rng: random.Random, count: int, v4_res: V4TeacherResour
         lambda: f"Flux de {rng.randint(2, 300)} m³/s, transfert {rng.randint(5, 90)} m3/h, chrono {rng.randint(1, 9)}min{rng.randint(10, 55)}s ou {rng.randint(2, 59)}s, montant {rng.randint(10, 500)} USD, tarif {rng.randint(10, 400)} CHF, dose {rng.choice(('1/2 L', '1/4 L', '3/4 L', '1/2 kg', '1/2 km', '1/2 h'))}.",
         lambda: f"Séance {rng.choice(('lun.', 'mar.', 'mer.', 'jeu.', 'ven.', 'sam.', 'dim.'))} {rng.randint(1, 28)} {rng.choice(('janv.', 'févr.', 'avr.', 'juil.', 'sept.', 'oct.', 'nov.', 'déc.'))} : {rng.choice(('1/2 litre', '1/2 heure', '3/4', '1/3', '2/3', '½ litre', '¼ d\'heure'))}, {rng.randint(2, 5)}x plus vite, score {rng.randint(10, 20)}/20.",
         lambda: f"Ce lot {rng.choice(('MP3', '5G', '4x4', 'CO2', 'H2O'))} coûte {rng.randint(1, 20)}€{rng.choice(('20', '50', '90'))} pour {rng.randint(1, 2)}m{rng.choice(('60', '75', '80', '90'))}, avec {rng.randint(1, 50)}% de remise et {rng.randint(2, 8)} micros en salle.",
+        # v5.2 targeted patterns: compound numerals before preps, 20h00/vingt hommes, singular/plural nouns & PROPN before vowels, lexical verbs, après/depuis/toujours, GGUF/ONNX, président verb vs noun
+        lambda: f"Départ prévu à {rng.choice(('7h22', '8h36', '9h42', '10h56', '13h20', '14h42', '16h52', '18h20', '19h36', '20h00', '21h10', '23h56'))} {rng.choice(('au quai', 'à la gare', 'en salle', 'au bureau', 'à l\'accueil', 'et le dimanche'))} {rng.choice(('numéro 2', 'page 42', 'salle 80', 'porte 26', 'section 36'))}.",
+        lambda: f"Le tarif passe à {rng.choice(('12,90 €', '19,90 €', '32,50 €', '42 €', '80 €', '200 €', '36 €'))} {rng.choice(('au guichet', 'en ligne', 'avec remise', 'avant midi', 'ou en agence'))} pour {rng.choice(('22 articles', '36 amis', '42 oranges', '20 heures', '20 hommes', '20 habitants', '200 euros'))}.",
+        lambda: f"{rng.choice(('Le rendez-vous', 'Son succès', 'Le progrès', 'Le revers', 'Son taux', 'Le sommet', 'Le colis', 'Le devis', 'Cette course-relais', 'Un accès', 'Un procès'))} {rng.choice(('est prêt', 'arrive vite', 'avance bien', 'a changé', 'en parle', 'ouvre demain'))}, {rng.choice(('de bout en bout', 'de fond en comble', 'de pied en cap', 'pas à pas', 'au fil des saisons', 'sans aucun détour'))}.",
+        lambda: f"{rng.choice(('Versailles', 'Margaux', 'Dupont', 'Roux', 'Dumas', 'Descartes', 'Desmarais', 'Saint-Bon', 'Nantes', 'Thomas', 'Nicolas', 'Lucas', 'Camus', 'Charles', 'Georges'))} {rng.choice(('est arrivé', 'a répondu', 'inventait un plan', 'expliquait une idée', 'travaillait à Lyon', 'habitait en ville', 'participait au forum', 'utilisait un outil'))}.",
+        lambda: f"Une partie des {rng.choice(('archives', 'opérateurs', 'groupes', 'poèmes', 'points-virgules', 'taxes', 'solutions', 'filiales', 'dossiers', 'équipes'))} {rng.choice(('est prête', 'a changé', 'exigent un bilan', 'imposées ici', 'à la fin', 'utilisant ce format', 'arrivent enfin', 'en attente'))}.",
+        lambda: f"{rng.choice(('Après avoir fini', 'Depuis une semaine', 'Il est toujours attentif', 'Il devrait être là', 'Elle pourrait arriver', 'Il devient un modèle', 'Il permet à tous', 'Un parfait exemple en parfait état'))} avec un format {rng.choice(('GGUF', 'ONNX', 'GGUF ou ONNX', 'ONNX et GGUF'))}.",
+        lambda: f"{rng.choice(('Les membres', 'Les directeurs', 'Les juges', 'Les délégués', 'Les conseillers', 'Les experts', 'Les auteurs', 'Les doyens', 'Ces élus', 'Nos collègues'))} président {rng.choice(('la réunion', 'le conseil', 'la commission', 'cette assemblée', 'le jury', 'le débat', 'chaque comité', 'une séance'))}, et il fut {rng.choice(('deux fois', 'trois fois', 'longtemps'))} président du {rng.choice(('jury', 'comité', 'bureau', 'sénat'))}.",
     ]
 
     all_generators = (

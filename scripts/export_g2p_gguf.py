@@ -193,6 +193,7 @@ def export_g2p_gguf(
     merge_gguf: Path | None = None,
     checkpoint_sha256: str = "",
     micro_tn_version: int | None = None,
+    rhythmic_stress: bool = False,
 ) -> dict:
     """Write ``FrenchG2P`` weights to a standalone GGUF v3 or merge into an existing ``TinyVoca`` GGUF."""
     model.eval()
@@ -214,6 +215,7 @@ def export_g2p_gguf(
         *existing_kvs,
         _pack_kv_u32("g2p.frontend_version", FRONTEND_VERSION),
         _pack_kv_u32("g2p.micro_tn_version", tn_ver),
+        _pack_kv_u32("g2p.rhythmic_stress", 1 if rhythmic_stress else 0),
         _pack_kv_string("g2p.config_json", json.dumps(cfg.to_dict(), ensure_ascii=False)),
         _pack_kv_string("g2p.char_vocab_json", json.dumps(list(CHAR_VOCAB), ensure_ascii=False)),
         _pack_kv_string("g2p.ctc_pairs_json", json.dumps(list(CTC_ID_TO_PAIR))),
@@ -292,6 +294,7 @@ def main() -> None:
     ckpt_sha = hashlib.sha256(args.checkpoint.read_bytes()).hexdigest()[:16]
     ckpt_meta = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
     tn_ver = int(ckpt_meta.get("micro_tn_version", MICRO_TN_VERSION))
+    r_stress = bool(ckpt_meta.get("rhythmic_stress", False))
     model = load_g2p_checkpoint(args.checkpoint)
     stats = export_g2p_gguf(
         model,
@@ -300,6 +303,7 @@ def main() -> None:
         merge_gguf=args.merge_gguf,
         checkpoint_sha256=ckpt_sha,
         micro_tn_version=tn_ver,
+        rhythmic_stress=r_stress,
     )
     print(json.dumps(stats))
 

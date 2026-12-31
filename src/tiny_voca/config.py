@@ -8,7 +8,7 @@ ANNOTATION_VERSION = 4  # 4 separates vocab compatibility from effective E01 pho
 # Config fields a run may branch (--init-from) across: they change only the waveform synthesis, or add vocoder
 # parameters whose fresh initialisation is a stated prior (the aperiodicity bands' initial shares).
 BRANCHABLE = frozenset({"filter_pad", "aperiodicity", "aperiodicity_bands", "glottal_noise",
-                        "harmonic_mask_order", "mask_fft", "mask_band"})
+                        "harmonic_mask_order", "mask_fft", "mask_band", "voice_speeds"})
 
 
 def _digest(value):
@@ -41,6 +41,8 @@ class Config:
     f0_min: float = 50.0
     f0_max: float = 600.0
     speakers: tuple[str, ...] = ("F1", "M1")
+    # Optional per-speaker default inference speed multipliers (aligned with speakers; () = all 1.0).
+    voice_speeds: tuple[float, ...] = ()
     # Phoneme tokens from tiny_voca.text.SYMBOLS (French front-end version 4).
     vocab_size: int = 54
     # Text encoder and frame-level transformer.
@@ -165,6 +167,9 @@ class Config:
             parse_block_spec(spec)
         if not self.speakers or len(set(self.speakers)) != len(self.speakers):
             raise ValueError("speaker names must be unique and nonempty")
+        if self.voice_speeds and (len(self.voice_speeds) != len(self.speakers)
+                                  or any(not (0.25 <= float(s) <= 4.0) for s in self.voice_speeds)):
+            raise ValueError("voice_speeds needs one multiplier in [0.25, 4.0] per speaker")
         for fft, hop in ((self.synth_fft, self.synth_hop), (self.noise_fft, self.noise_hop)):
             if fft != 4 * hop or self.hop % hop:
                 raise ValueError("synthesis windows need 4x overlap and a hop dividing the acoustic hop")
@@ -241,6 +246,10 @@ class Config:
                 del value[key]
             else:
                 value[key] = list(value[key])
+        if not value["voice_speeds"]:
+            del value["voice_speeds"]
+        else:
+            value["voice_speeds"] = list(value["voice_speeds"])
         if not value["aperiodicity"]:
             del value["aperiodicity"]
         else:
@@ -275,6 +284,8 @@ class Config:
         for key in ("prosody_blocks", "acoustic_blocks"):
             if key in value:
                 value[key] = tuple(str(x) for x in value[key])
+        if "voice_speeds" in value:
+            value["voice_speeds"] = tuple(float(x) for x in value["voice_speeds"])
         if "aperiodicity" in value:
             value["aperiodicity"] = tuple(tuple(float(x) for x in pair) for pair in value["aperiodicity"])
         if "aperiodicity_bands" in value:

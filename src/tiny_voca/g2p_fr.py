@@ -35,7 +35,7 @@ from .text import (
 )
 
 # Bump whenever Micro-TN rules change so exported GGUF/ONNX metadata tracks parity.
-MICRO_TN_VERSION = 5
+MICRO_TN_VERSION = 6
 
 # Default pretrained neural FrenchG2P weights hosted on Hugging Face (Apache-2.0, zero eSpeak).
 # PyTorch FP32 checkpoint (~5.0 MB): requires no extra runtime beyond torch and is bit-exact across CPUs.
@@ -213,6 +213,43 @@ _URL_RE = re.compile(r"\bhttps?://([A-Za-z0-9.\-]+[A-Za-z0-9\-](?:/(?:[^\s,;)]*[
 _EMAIL_LOCAL_INITIALISMS = frozenset({"dpo", "rh", "drh", "sav", "ceo", "cto", "pdg", "hr", "it"})
 _CCTLD_INITIALISMS = frozenset({"fr", "uk", "ch", "be", "de", "ca", "io", "eu", "ai", "tv", "it", "es", "nl", "jp"})
 _CAP_SENTENCE_START_RE = re.compile(r"""^\s+["'“‘(\[«]?[A-ZÀ-ÖØ-ÞŒŸ]""")
+
+# ALL-CAPS sentence normalization (Micro-TN v6): preserve genuine letter-spelled acronyms
+# (zero collisions with common French words in Lexique383) while lowering shouted prose.
+_CAPS_KEEP_ACRONYMS = frozenset({
+    "IA", "API", "URL", "SQL", "CPU", "GPU", "USB", "VIP",
+    "CEO", "CTO", "CFO", "OK", "DJ", "JO", "IP", "IT", "IOS", "UI", "UX",
+    "VR", "AR", "XR", "FAQ", "SAV", "IDE", "SDK", "CLI", "LED", "UHD",
+    "CIA", "NSA", "FBI", "IBM", "AMD", "ARM", "AWS", "GCP",
+    "ENA", "ENS", "HEC", "IUT", "CPAM", "CNIL", "INSEE", "INRIA",
+    "EDF", "RATP", "IFOP", "AFP", "IGN", "ONU", "OMS", "ONG", "OPEP", "PIB",
+    "TVA", "ADN", "ARN", "VIH", "IRM", "USA", "UE", "UK", "EUR", "USD", "CHF",
+    "GBP", "JPY", "OGM", "PME", "PMI", "PDG", "DRH", "CDI", "CDD", "RSA", "RER",
+    "CHU", "ZAC", "ZFE", "DPE", "GES", "EURL", "SARL", "SASU", "SCI", "GIE",
+    "CSE", "EHPAD", "URSSAF", "AFNOR", "ESA", "NATO",
+    "ONNX", "GGUF", "JSON", "WAV", "WASM", "YAML", "TOML", "CUDA", "BIOS",
+    "UEFI", "UUID", "SIMD", "ASIC", "FPGA", "NVME", "HDMI",
+    "OLED", "EPUB", "DOCX", "XLSX", "PPTX", "JPEG", "AVIF", "WEBP", "HEIC",
+    "FLAC", "VOIP", "IBAN", "SEPA", "RGPD", "SIRET", "SIREN", "ARCEP",
+    "ANSSI", "INSERM", "CNES", "ADEME",
+    "UDP", "UTF", "ASCII", "GIF", "ASR", "OCR", "VRAM", "SATA", "PCIE",
+    "DDR", "NFC", "LTE", "ADSL", "FTTH",
+})
+_CAPS_LOWER_UNITS_ABBRS = frozenset({
+    "KM", "CM", "MM", "KG", "MG", "ML", "CL", "DL", "KW", "MW", "DB",
+    "MS", "NS", "HZ", "KHZ", "MHZ", "GHZ", "KWH",
+    "MME", "MMES", "MLLE", "MLLES", "CF", "PP",
+})
+_CAPS_ROMAN_CTX = frozenset({
+    "CHAPITRE", "TOME", "ACTE", "SCÈNE", "SCENE", "LIVRE", "PARTIE", "VOLUME", "ARTICLE", "SIÈCLE", "SIECLE",
+    "LOUIS", "HENRI", "CHARLES", "FRANÇOIS", "FRANCOIS", "PHILIPPE", "NAPOLÉON", "NAPOLEON",
+    "ÉDOUARD", "EDOUARD", "GEORGE", "GEORGES", "ALBERT", "PIE", "LÉON", "LEON",
+})
+_CAPS_VOWEL_RE = re.compile(r"[AEIOUYÀÂÄÉÈÊËÎÏÔÖÙÛÜŸŒÆ]")
+_CAPS_UPPER_RE = re.compile(r"[A-ZÀ-ÖØ-ÞŒŸ]")
+_CAPS_LOWER_RE = re.compile(r"[a-zà-öø-ÿœ]")
+_CAPS_WORD_RE = re.compile(r"[A-ZÀ-ÖØ-ÞŒŸ]+")
+_CAPS_ROMAN_NUM_RE = re.compile(r"^(?:X{0,3}(?:IX|IV|V?I{0,3}))$")
 
 _FR_MONTH_AFTER_DAY = (
     r"(?:1er|[12]?\d|3[01])\s+"
@@ -471,6 +508,69 @@ def _fold_non_french_diacritics(text: str) -> str:
     return "".join(out)
 
 
+def _normalize_all_caps_sentence(text: str) -> str:
+    """Lowercase shouted ALL-CAPS French sentences while preserving genuine acronyms,
+    SI temperature/volume letters (°C, °F, 2 L), and contextual Roman numerals."""
+    if not text or not _CAPS_UPPER_RE.search(text) or _CAPS_LOWER_RE.search(text):
+        return text
+    matches = list(_CAPS_WORD_RE.finditer(text))
+    if sum(1 for m in matches if len(m.group(0)) >= 2) < 2:
+        return text
+
+    def _keep_upper(idx: int) -> bool:
+        m = matches[idx]
+        tok = m.group(0)
+        start, end = m.start(), m.end()
+        if tok in _CAPS_KEEP_ACRONYMS:
+            return True
+        if 2 <= len(tok) <= 5 and not _CAPS_VOWEL_RE.search(tok) and tok not in _CAPS_LOWER_UNITS_ABBRS:
+            return True
+        # Preserve °C / °F, N.B., M./M€ and standalone unit letters immediately after a digit (e.g. "2 L", "230 V")
+        if len(tok) == 1:
+            prev_ch = text[start - 1] if start > 0 else ""
+            if tok in ("C", "F") and re.search(r"°[ \t\u00a0\u202f]*$", text[:start]):
+                return True
+            if tok in ("L", "V", "A", "W") and re.search(r"[0-9][ \t\u00a0\u202f]*$", text[:start]) and (end == len(text) or not text[end].isalpha()):
+                return True
+            if tok == "M" and end < len(text) and text[end] == "." and prev_ch in ("", " ", "\t", "\u00a0", "\u202f", "\n", "(", '"', "«"):
+                return True
+            if tok == "M" and end < len(text) and text[end] in ("€", "$", "£") and re.search(r"[0-9][ \t\u00a0\u202f]*$", text[:start]):
+                return True
+            if tok == "N" and text[start : start + 4] == "N.B.":
+                return True
+            if tok == "B" and start >= 2 and text[start - 2 : start + 2] == "N.B.":
+                return True
+        # Preserve contextual Roman numerals (e.g. "CHAPITRE IV", "LOUIS XIV")
+        if idx > 0 and _CAPS_ROMAN_NUM_RE.match(tok) and matches[idx - 1].group(0) in _CAPS_ROMAN_CTX:
+            if not text[matches[idx - 1].end() : start].strip():
+                return True
+        return False
+
+    keep_flags = [_keep_upper(i) for i in range(len(matches))]
+    if not any(not keep_flags[i] and len(matches[i].group(0)) >= 2 for i in range(len(matches))):
+        return text
+
+    parts: list[str] = []
+    cursor = 0
+    capitalized_first = False
+    for i, m in enumerate(matches):
+        parts.append(text[cursor : m.start()])
+        tok = m.group(0)
+        if keep_flags[i]:
+            parts.append(tok)
+            if not capitalized_first:
+                capitalized_first = True
+        else:
+            low = tok.lower()
+            if not capitalized_first:
+                low = low[0].upper() + low[1:]
+                capitalized_first = True
+            parts.append(low)
+        cursor = m.end()
+    parts.append(text[cursor:])
+    return "".join(parts)
+
+
 def prepare_french_structure_for_g2p(text: str) -> str:
     """Pre-splitting French structural cleanup (parity with JS ``prepareFrenchStructure``).
 
@@ -481,6 +581,7 @@ def prepare_french_structure_for_g2p(text: str) -> str:
     if not text or not text.strip():
         return text
     text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = "\n".join(_normalize_all_caps_sentence(ln) for ln in text.split("\n"))
     lines = text.split("\n")
     if any(re.match(r"^\s*[-•*]\s+\S", ln) for ln in lines):
         rebuilt: list[str] = []
@@ -545,8 +646,15 @@ def prepare_french_structure_for_g2p(text: str) -> str:
     text = re.sub(r"\bDr\.?\s+(?=[A-ZÀ-ÖØ-ÞŒ])", "Docteur ", text)
     text = re.sub(r"\bAv\.\s+(?=(?:[A-ZÀ-ÖØ-ÞŒ]|(?:de|du|des)\s|d['’]|l['’]))(?!J\.-?C)", "Avenue ", text)
     text = re.sub(r"\bav\.\s+(?=(?:[A-ZÀ-ÖØ-ÞŒ]|(?:de|du|des)\s|d['’]|l['’]))(?!J\.-?C)", "avenue ", text)
-    text = re.sub(r"\bBd\.\s+(?=(?:[A-ZÀ-ÖØ-ÞŒ]|(?:de|du|des)\s|d['’]|l['’]))", "Boulevard ", text)
-    text = re.sub(r"\bbd\.\s+(?=(?:[A-ZÀ-ÖØ-ÞŒ]|(?:de|du|des)\s|d['’]|l['’]))", "boulevard ", text)
+    text = re.sub(r"\bBd\.[ \t\u00a0\u202f]+(?=(?:[A-ZÀ-ÖØ-ÞŒ]|(?:de|du|des)[ \t\u00a0\u202f]|d['’]|l['’]))", "Boulevard ", text)
+    text = re.sub(r"\bbd\.[ \t\u00a0\u202f]+(?=(?:[A-ZÀ-ÖØ-ÞŒ]|(?:de|du|des)[ \t\u00a0\u202f]|d['’]|l['’]))", "boulevard ", text)
+    text = re.sub(r"\bBd[ \t\u00a0\u202f]+(?=[A-ZÀ-ÖØ-ÞŒ])", "Boulevard ", text)
+    text = re.sub(r"((?:^|[ \t\u00a0\u202f,(])[0-9]{1,4}(?:[ \t\u00a0\u202f]*(?:bis|ter))?,?[ \t\u00a0\u202f]+)(?:Bd|bd)[ \t\u00a0\u202f]+(?=(?:[A-ZÀ-ÖØ-ÞŒ]|(?:de|du|des)[ \t\u00a0\u202f]|d['’]|l['’]))", r"\1boulevard ", text)
+    text = re.sub(r"\bRte\.[ \t\u00a0\u202f]+(?=(?:[A-ZÀ-ÖØ-ÞŒ]|(?:de|du|des|nationale|départementale|forestière)[ \t\u00a0\u202f]|d['’]|l['’]))", "Route ", text)
+    text = re.sub(r"\brte\.[ \t\u00a0\u202f]+(?=(?:[A-ZÀ-ÖØ-ÞŒ]|(?:de|du|des|nationale|départementale|forestière)[ \t\u00a0\u202f]|d['’]|l['’]))", "route ", text)
+    text = re.sub(r"((?:^|[ \t\u00a0\u202f,(])[0-9]{1,4}(?:[ \t\u00a0\u202f]*(?:bis|ter))?,?[ \t\u00a0\u202f]+)(?:Rte|rte)[ \t\u00a0\u202f]+(?=(?:[A-ZÀ-ÖØ-ÞŒ]|(?:de|du|des|nationale|départementale|forestière)[ \t\u00a0\u202f]|d['’]|l['’]))", r"\1route ", text)
+    text = re.sub(r"\b(?:Rte|RTE)[ \t\u00a0\u202f]+(?=(?:[Nn]ationale|[Dd]épartementale|[Ff]orestière|NATIONALE|DÉPARTEMENTALE|FORESTIÈRE)\b)", "Route ", text)
+    text = re.sub(r"\brte[ \t\u00a0\u202f]+(?=(?:nationale|départementale|forestière)\b)", "route ", text)
     text = re.sub(r"\bSt\.\s+(?=[A-ZÀ-ÖØ-ÞŒ])", "Saint ", text)
     text = re.sub(r"\bSte\.\s+(?=[A-ZÀ-ÖØ-ÞŒ])", "Sainte ", text)
     text = re.sub(r"\bBât\.\s*", "Bâtiment ", text)
@@ -599,6 +707,25 @@ def normalize_french_for_g2p(text: str) -> str:
     text = re.sub(r"(?<!\d)¾", "3/4", text)
     text = re.sub(r"(?<!\d)⅓", "1/3", text)
     text = re.sub(r"(?<!\d)⅔", "2/3", text)
+    # Comparison operators (before m²/µs so "<3 µs" & "<3 m²" keep digit 3; guarded against HTML, <3 hearts, markdown quotes & arrows).
+    text = text.replace("≥", " supérieur ou égal à ")
+    text = text.replace("≤", " inférieur ou égal à ")
+    text = text.replace("≠", " différent de ")
+    text = re.sub(r"(?<=[0-9A-Za-zÀ-ÖØ-öø-ÿŒœ)%°])[ \t\u00a0\u202f]*>=[ \t\u00a0\u202f]*(?=[-+]?[0-9]|[A-Za-zÀ-ÖØ-öø-ÿŒœ(])", " supérieur ou égal à ", text)
+    text = re.sub(r"(?<=[0-9A-Za-zÀ-ÖØ-öø-ÿŒœ)%°])[ \t\u00a0\u202f]*<=[ \t\u00a0\u202f]*(?=[-+]?[0-9]|[A-Za-zÀ-ÖØ-öø-ÿŒœ(])", " inférieur ou égal à ", text)
+    text = re.sub(r"(?<=[0-9A-Za-zÀ-ÖØ-öø-ÿŒœ)%°])[ \t\u00a0\u202f]*!=[ \t\u00a0\u202f]*(?=[-+]?[0-9]|[A-Za-zÀ-ÖØ-öø-ÿŒœ(])", " différent de ", text)
+    text = re.sub(r"(^|[ \t\u00a0\u202f\n(])>=[ \t\u00a0\u202f]*(?=[-+]?[0-9])", r"\1supérieur ou égal à ", text)
+    text = re.sub(r"(^|[ \t\u00a0\u202f\n(])<=[ \t\u00a0\u202f]*(?=[-+]?[0-9])", r"\1inférieur ou égal à ", text)
+    text = re.sub(r"(^|[ \t\u00a0\u202f\n(])!=[ \t\u00a0\u202f]*(?=[-+]?[0-9])", r"\1différent de ", text)
+    text = re.sub(r"(?<=[0-9A-Za-zÀ-ÖØ-öø-ÿŒœ)%°])[ \t\u00a0\u202f]+>[ \t\u00a0\u202f]+(?=[-+]?[0-9]|[A-Za-zÀ-ÖØ-öø-ÿŒœ(])", " supérieur à ", text)
+    text = re.sub(r"(?<=[0-9A-Za-zÀ-ÖØ-öø-ÿŒœ)%°])[ \t\u00a0\u202f]+<[ \t\u00a0\u202f]+(?=[-+]?[0-9]|[A-Za-zÀ-ÖØ-öø-ÿŒœ(])", " inférieur à ", text)
+    _heart_guard = r"(?!3(?!(?:[0-9%°€$£]|[.,][0-9]|[ \t\u00a0\u202f]*(?:ms|min|km|cm|mm|kg|mg|ml|cl|dl|Go|Mo|Ko|To|Hz|kHz|MHz|GHz|dB|kW|MW|[µμ][sgm]|(?:k|c|m)?m[²³]|[smgLlhWVA])(?![A-Za-zÀ-ÖØ-öø-ÿŒœ]))))"
+    text = re.sub(r"((?:(?<![0-9A-Za-zÀ-ÖØ-öø-ÿŒœ</=.])[0-9]+(?:[.,][0-9]+)?|[)%°]))[ \t\u00a0\u202f]*>[ \t\u00a0\u202f]*(?=[-+]?[0-9]|[A-Za-zÀ-ÖØ-öø-ÿŒœ](?![A-Za-zÀ-ÖØ-öø-ÿŒœ>]))", r"\1 supérieur à ", text)
+    text = re.sub(rf"((?:(?<![0-9A-Za-zÀ-ÖØ-öø-ÿŒœ</=.])[0-9]+(?:[.,][0-9]+)?|[)%°]))[ \t\u00a0\u202f]*<[ \t\u00a0\u202f]*(?={_heart_guard}[-+]?[0-9]|[A-Za-zÀ-ÖØ-öø-ÿŒœ](?![A-Za-zÀ-ÖØ-öø-ÿŒœ>]))", r"\1 inférieur à ", text)
+    text = re.sub(r"((?<![A-Za-zÀ-ÖØ-öø-ÿŒœ</=])[A-Za-zÀ-ÖØ-öø-ÿŒœ])[ \t\u00a0\u202f]*>[ \t\u00a0\u202f]*(?=[-+]?[0-9]|[A-Za-zÀ-ÖØ-öø-ÿŒœ](?![A-Za-zÀ-ÖØ-öø-ÿŒœ>]))", r"\1 supérieur à ", text)
+    text = re.sub(rf"((?<![A-Za-zÀ-ÖØ-öø-ÿŒœ</=])[A-Za-zÀ-ÖØ-öø-ÿŒœ])[ \t\u00a0\u202f]*<[ \t\u00a0\u202f]*(?={_heart_guard}[-+]?[0-9]|[A-Za-zÀ-ÖØ-öø-ÿŒœ](?![A-Za-zÀ-ÖØ-öø-ÿŒœ>]))", r"\1 inférieur à ", text)
+    text = re.sub(r"(?<=[^ \t\u00a0\u202f\n])[ \t\u00a0\u202f]+>(?=[-+]?[0-9])", " supérieur à ", text)
+    text = re.sub(rf"(^|[ \t\u00a0\u202f\n])<(?={_heart_guard}[-+]?[0-9])", r"\1inférieur à ", text)
     text = re.sub(rf"({_UNIT_NUM})\s*m[³3]/s(?![\w²³])", lambda m: _format_unit(m[1], "mètre cube par seconde", "mètres cubes par seconde"), text)
     text = re.sub(rf"({_UNIT_NUM})\s*m[³3]/h(?![\w²³])", lambda m: _format_unit(m[1], "mètre cube par heure", "mètres cubes par heure"), text)
     text = re.sub(rf"({_UNIT_NUM})\s*km²(?![\w²³])", lambda m: _format_unit(m[1], "kilomètre carré", "kilomètres carrés"), text)
@@ -679,7 +806,7 @@ def normalize_french_for_g2p(text: str) -> str:
     text = text.replace("&", " et ")
     text = text.replace("×", " fois ")
     text = text.replace("÷", " divisé par ")
-    text = text.replace("=", " égale ")
+    text = re.sub(r"(?<![<>!=])=(?![>=])", " égale ", text)
     text = text.replace("§", " paragraphe ")
     text = re.sub(r"~\s*(?=\d)", "environ ", text)
     text = text.replace("~", " environ ")

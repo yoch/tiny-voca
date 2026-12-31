@@ -825,7 +825,11 @@ class TinyVoca(nn.Module):
         if not math.isfinite(speed) or not 0.25 <= speed <= 4 or not math.isfinite(pitch_shift) or not 0 <= pitch_range <= 3:
             raise ValueError("speed must be between 0.25 and 4, pitch_shift finite and pitch_range between 0 and 3")
         hidden, mask = self.encode(tokens, stress, lengths, speakers)
-        durations = self.predict_durations(hidden, mask, tokens, speed, sp_pause_threshold=sp_pause_threshold)
+        eff_speed = speed
+        if self.config.voice_speeds:
+            vs = torch.tensor(self.config.voice_speeds, device=speakers.device, dtype=torch.float32)[speakers]
+            eff_speed = (float(speed) * vs).clamp(0.25, 4.0)[:, None]
+        durations = self.predict_durations(hidden, mask, tokens, eff_speed, sp_pause_threshold=sp_pause_threshold)
         frames, frame_mask, frame_lengths = self.expand(hidden, durations, mask, speakers)
         prosody_hidden, prosody = self.predict_prosody(frames, frame_mask)
         if voiced_vowels:

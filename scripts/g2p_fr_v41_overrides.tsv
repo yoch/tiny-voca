@@ -1,0 +1,1056 @@
+word	phones	bucket	freq	fr5v	val	cgram	got_v4
+déficit	d e f i s i t	5_missing_final_consonant	1.91	8	0	NOM	d e f i s i
+homosexuels	o m o s ɛ k s y ɛ l	12_other_lexical_or_en	2.51	4	0	ADJ,NOM	o m o z ɛ k s y ɛ l
+atlas	a t l a s	5_missing_final_consonant	2.16	3	1	NOM	a t l a
+jack	d ʒ a k	12_other_lexical_or_en	1.86	2	2	NOM	ʒ a k
+déroulent	d e ʁ u l	3_ent_nasalized_verb	1.42	2	2	VER	d e ʁ u l ɑ̃
+pizza	p i d z a	12_other_lexical_or_en	18.6	2	1	NOM	p i t s a
+gentleman	d ʒ ɛ n t l ə m a n	12_other_lexical_or_en	10.31	3	0	NOM	ʒ ɑ̃ t l m ɑ̃
+homosexualité	o m o s ɛ k s y a l i t e	12_other_lexical_or_en	4.81	1	2	NOM	o m o z ɛ k s y a l i t e
+imposent	ɛ̃ p o z	3_ent_nasalized_verb	4.12	2	1	VER	ɛ̃ p o z ɑ̃
+footballeur	f u t b ɔ l œ ʁ	12_other_lexical_or_en	2.01	0	3	NOM	f u t b a l œ
+transept	t ʁ ɑ̃ s ɛ p t	12_other_lexical_or_en	0.88	0	3	NOM	t ʁ ɑ̃ s ɛ t
+crescendo	k ʁ e ʃ ɛ n d o	12_other_lexical_or_en	0.61	3	0	ADJ,ADV,NOM	k ʁ ɛ s ɑ̃ d o
+ultras	y l t ʁ a	6_extra_final_consonant	0.34	2	1	NOM	y l t ʁ a ɛ s
+ressens	ʁ ə s ɑ̃	6_extra_final_consonant	27.91	2	0	VER	ʁ ə s ɑ̃ n
+appart	a p a ʁ t	5_missing_final_consonant	17.48	2	0	NOM	a p a ʁ
+poker	p o k ɛ ʁ	9_er_r_final	10.62	1	1	NOM	p o k ə
+avant-hier	a v ɑ̃ t j ɛ ʁ	12_other_lexical_or_en	8.78	1	1	ADV	a v ɑ̃ j ɛ ʁ
+authentique	o t ɑ̃ t i k	1_espeak_en_th_hallucination	8.51	1	1	ADJ,VER	ɔ s ə n t i k
+mammouth	m a m u t	1_espeak_en_th_hallucination	7.84	2	0	NOM	m a m a w s
+enthousiaste	ɑ̃ t u z j a s t	12_other_lexical_or_en	5.88	2	0	ADJ,NOM	ɛ n s a w z i a s t
+coulent	k u l	3_ent_nasalized_verb	5.0	2	0	VER	k u l ɑ̃
+prophétie	p ʁ o f e s i	7_ti_t_vs_s	3.69	2	0	NOM	p ʁ o f e t i
+plaignit	p l ɛ ɲ i	5_missing_final_consonant	2.84	2	0	VER	p l ɛ ɲ
+perdrix	p ɛ ʁ d ʁ i	6_extra_final_consonant	2.83	1	1	NOM	p ɛ ʁ d ʁ i k s
+assidûment	a s i d y m ɑ̃	2_ent_truncated_noun_adj	1.96	2	0	ADV	a s i d y m
+typhus	t i f y s	5_missing_final_consonant	1.76	1	1	NOM	t i f y
+nomment	n ɔ m	3_ent_nasalized_verb	1.22	2	0	VER	n ɔ m ɑ̃
+hétérosexuels	e t e ʁ o s ɛ k s y ɛ l	12_other_lexical_or_en	1.15	2	0	ADJ	e t e ʁ o z ɛ k s y ɛ l
+succulent	s y k y l ɑ̃	2_ent_truncated_noun_adj	1.15	1	1	ADJ	s y k y l
+tilbury	t i l b y ʁ i	12_other_lexical_or_en	0.74	2	0	NOM	t i l b ʁ i
+tempérament	t ɑ̃ p e ʁ a m ɑ̃	2_ent_truncated_noun_adj	9.05	1	0	NOM	t ɑ̃ p e ʁ a m
+pénis	p e n i s	5_missing_final_consonant	8.11	0	1	NOM	p e n i
+solennité	s o l a n i t e	12_other_lexical_or_en	7.77	1	0	NOM	s o l ɛ n i t e
+suspens	s y s p ɑ̃	12_other_lexical_or_en	7.43	0	1	ADJ,NOM	s y s p ɛ n s
+roulent	ʁ u l	3_ent_nasalized_verb	6.28	1	0	VER	ʁ u l ɑ̃
+thune	t y n	1_espeak_en_th_hallucination	5.0	0	1	NOM	s j u n
+overdose	ɔ v œ ʁ d o z	12_other_lexical_or_en	4.81	0	1	NOM	o v ə d o s
+tribus	t ʁ i b y	4_extra_final_s_z	4.66	0	1	NOM	t ʁ i b y s
+bacon	b e k o n	12_other_lexical_or_en	4.5	1	0	NOM	b a k ɔ̃
+envolent	ɑ̃ v ɔ l	3_ent_nasalized_verb	4.47	1	0	VER	ɑ̃ v o l ɑ̃
+biceps	b i s ɛ p s	5_missing_final_consonant	3.72	1	0	NOM	b i s ɛ p
+tournevis	t u ʁ n ə v i s	5_missing_final_consonant	3.46	1	0	NOM	t u ʁ n ə v i
+décident	d e s i d	3_ent_nasalized_verb	3.37	0	1	VER	d e s i d ɑ̃
+chewing-gum	ʃ w i ŋ ɡ ɔ m	12_other_lexical_or_en	3.11	0	1	NOM	t ʃ u i ŋ ɡ ɔ m
+bienheureux	b j ɛ̃ n ø ʁ ø	12_other_lexical_or_en	2.84	1	0	ADJ,NOM	b j ɛ̃ ø ʁ ø
+macho	m a t ʃ o	12_other_lexical_or_en	2.34	0	1	ADJ,NOM	m a ʃ o
+westerns	w ɛ s t ɛ ʁ n	12_other_lexical_or_en	1.82	0	1	NOM	w ɛ s t ə n z
+repens	ʁ ə p ɑ̃	6_extra_final_consonant	1.47	1	0	VER	ʁ ə p ɑ̃ n
+mark	m a ʁ k	12_other_lexical_or_en	1.31	0	1	NOM	m a k
+dix-neuvième	d i z n œ v j ɛ m	12_other_lexical_or_en	1.22	1	0	ADJ,NOM	d i n ø v j ɛ m
+anthropologue	ɑ̃ t ʁ o p o l ɔ ɡ	1_espeak_en_th_hallucination	1.18	0	1	NOM	a n s ʁ ə p ə l ɔ ɡ
+thunes	t y n	1_espeak_en_th_hallucination	1.11	1	0	NOM	s j u n z
+rythmée	ʁ i t m e	1_espeak_en_th_hallucination	1.08	0	1	ADJ,VER	ʁ i s m e j
+accumulent	a k y m y l	3_ent_nasalized_verb	0.95	0	1	VER	a k y m y l ɑ̃
+emprunts	ɑ̃ p ʁ œ̃	12_other_lexical_or_en	0.95	1	0	NOM	ɛ m p ʁ œ n t s
+forceps	f ɔ ʁ s ɛ p s	5_missing_final_consonant	0.95	1	0	NOM	f ɔ ʁ s ɛ p
+rythmé	ʁ i t m e	1_espeak_en_th_hallucination	0.95	0	1	ADJ,VER	ʁ i s m e j
+sterling	s t ɛ ʁ l i ŋ	12_other_lexical_or_en	0.93	1	0	ADJ,NOM	s t œ l i ŋ
+consomment	k ɔ̃ s ɔ m	3_ent_nasalized_verb	0.88	0	1	VER	k ɔ̃ s ɔ m ɑ̃
+pontife	p ɔ̃ t i f	12_other_lexical_or_en	0.88	1	0	NOM	p ɔ n t a j f
+tempéraments	t ɑ̃ p e ʁ a m ɑ̃	5_missing_final_consonant	0.88	1	0	NOM	t ɑ̃ p e ʁ a m
+survécut	s y ʁ v e k y	6_extra_final_consonant	0.81	0	1	VER	s y ʁ v e k y t
+anthropophagie	ɑ̃ t ʁ o p o f a ʒ i	1_espeak_en_th_hallucination	0.61	1	0	NOM	a n s ʁ ə p ə f e j d ʒ i
+geyser	ʒ ɛ z ɛ ʁ	9_er_r_final	0.61	0	1	NOM	ʒ i z e
+promptes	p ʁ ɔ̃ t	12_other_lexical_or_en	0.61	0	1	ADJ	p ʁ ɔ̃ p t
+dissidents	d i s i d ɑ̃	5_missing_final_consonant	0.55	0	1	ADJ,NOM	d i s i d
+camus	k a m y	4_extra_final_s_z	0.54	1	0	ADJ,NOM	k a m y s
+trusts	t ʁ œ s t	4_extra_final_s_z	0.54	1	0	NOM	t ʁ œ s t s
+algorithme	a l ɡ o ʁ i t m	1_espeak_en_th_hallucination	0.51	0	1	NOM	a l ɡ ə ʁ i s m
+audit	o d i t	5_missing_final_consonant	0.47	0	1	NOM,PRE	o d i
+balthazar	b a l t a z a ʁ	12_other_lexical_or_en	0.47	1	0	NOM	b a l s a z a
+déficits	d e f i s i t	5_missing_final_consonant	0.47	1	0	NOM	d e f i s i
+saint-esprit	s ɛ̃ t ɛ s p ʁ i	12_other_lexical_or_en	0.47	1	0	NOM	s ɛ̃ ɛ s p ʁ i
+émanent	e m a n	3_ent_nasalized_verb	0.47	0	1	VER	e m a n ɑ̃
+pat	p a t	5_missing_final_consonant	0.46	0	1	ADJ,NOM	p a
+quantum	k w ɑ̃ t ɔ m	11_qu_kw_vs_k	0.45	1	0	NOM	k ɑ̃ t ɔ m
+casoar	k a z o a ʁ	12_other_lexical_or_en	0.41	1	0	NOM	k a s ɔ
+croulent	k ʁ u l	3_ent_nasalized_verb	0.41	1	0	VER	k ʁ u l ɑ̃
+menhir	m e n i ʁ	12_other_lexical_or_en	0.41	0	1	NOM	m ɑ̃ n i ʁ
+setter	s e t ɛ ʁ	9_er_r_final	0.41	1	0	NOM	s ɛ t e
+aconit	a k o n i t	12_other_lexical_or_en	0.34	0	1	NOM	a k o n i
+arctiques	a ʁ k t i k	12_other_lexical_or_en	0.34	1	0	ADJ	a ʁ t i k
+levers	l ə v e	12_other_lexical_or_en	0.34	1	0	NOM	l ə v ɛ ʁ
+tennisman	t e n i s m a n	12_other_lexical_or_en	0.34	0	1	NOM	t ɛ n i s m ɑ̃
+bipèdes	b i p ɛ d	12_other_lexical_or_en	0.27	1	0	ADJ,NOM	b a j p i d z
+dénudent	d e n y d	3_ent_nasalized_verb	0.27	0	1	VER	d e n y d ɑ̃
+viking	v i k i ŋ	12_other_lexical_or_en	0.25	0	1	ADJ,NOM	v a j k i ŋ
+anthropophage	ɑ̃ t ʁ o p o f a ʒ	1_espeak_en_th_hallucination	0.2	1	0	ADJ,NOM	a n s ʁ ə p ə f i d ʒ
+ethnographie	ɛ t n o ɡ ʁ a f i	1_espeak_en_th_hallucination	0.2	0	1	NOM	ɛ s n ə ɡ ʁ a f i
+roucoulent	ʁ u k u l	3_ent_nasalized_verb	0.2	1	0	VER	ʁ u k u l ɑ̃
+saint-honoré	s ɛ̃ t o n o ʁ e	12_other_lexical_or_en	0.2	1	0	NOM	s ɛ̃ o n o ʁ e
+stimulent	s t i m y l	3_ent_nasalized_verb	0.2	0	1	VER	s t i m y l ɑ̃
+lipides	l i p i d	12_other_lexical_or_en	0.14	0	1	NOM	l i p a j d z
+lithographe	l i t o ɡ ʁ a f	1_espeak_en_th_hallucination	0.14	0	1	NOM	l i s ə ɡ ʁ a f
+monolithe	m o n o l i t	1_espeak_en_th_hallucination	0.14	0	1	ADJ,NOM	m ɔ n o l a j z
+polyvalent	p o l i v a l ɑ̃	2_ent_truncated_noun_adj	0.14	0	1	ADJ	p o l i v a l
+péréquation	p e ʁ e k w a s j ɔ̃	11_qu_kw_vs_k	0.14	1	0	NOM	p e ʁ e k a s j ɔ̃
+refoulent	ʁ ə f u l	3_ent_nasalized_verb	0.14	1	0	VER	ʁ ə f u l ɑ̃
+éthiopiens	e t j o p j ɛ̃	1_espeak_en_th_hallucination	0.14	0	1	ADJ,NOM	i s i o p i j ə n z
+guru	ɡ u ʁ u	12_other_lexical_or_en	0.08	0	1	NOM	ɡ u ʁ y
+atolls	a t ɔ l	4_extra_final_s_z	0.07	1	0	NOM	a t ɔ l z
+chiromancie	k i ʁ o m ɑ̃ s i	10_ch_k_vs_sh	0.07	1	0	NOM	ʃ i ʁ o m ɑ̃ s i
+antarctique	ɑ̃ t a ʁ k t i k	12_other_lexical_or_en	0.06	0	1	ADJ	ɑ̃ t a ʁ t i k
+déségrégation	d e s e ɡ ʁ e ɡ a s j ɔ̃	12_other_lexical_or_en	0.03	0	1	NOM	d e z e ɡ ʁ e ɡ a s j ɔ̃
+führer	f y ʁ œ ʁ	9_er_r_final	23.84	0	0	NOM	f y ʁ e
+jury	ʒ y ʁ i	12_other_lexical_or_en	18.65	0	0	NOM	ʒ œ ʁ i
+testament	t ɛ s t a m ɑ̃	2_ent_truncated_noun_adj	10.7	0	0	NOM	t ɛ s t a m
+maths	m a t	1_espeak_en_th_hallucination	10.66	0	0	NOM	m a s s
+soûl	s u	6_extra_final_consonant	10.22	0	0	ADJ	s u l
+menthe	m ɑ̃ t	1_espeak_en_th_hallucination	9.39	0	0	NOM	m ɛ n z
+psychopathe	p s i k o p a t	12_other_lexical_or_en	8.01	0	0	NOM	s a j k o p e j z
+girls	ɡ œ ʁ l	12_other_lexical_or_en	7.7	0	0	NOM	ɡ œ l z
+crucifix	k ʁ y s i f i	6_extra_final_consonant	7.43	0	0	NOM	k ʁ y s i f i k s
+baby-sitter	b a b i s i t œ ʁ	9_er_r_final	7.0	0	0	NOM	b e j b i s i t e
+pesetas	p e z e t a	12_other_lexical_or_en	6.81	0	0	NOM	p ə z t a
+papy	p a p i	12_other_lexical_or_en	6.76	0	0	NOM	p e j p i
+chips	ʃ i p s	5_missing_final_consonant	6.72	0	0	NOM	ʃ i p
+relents	ʁ ə l ɑ̃	5_missing_final_consonant	6.49	0	0	NOM	ʁ ə l
+matos	m a t o s	5_missing_final_consonant	5.72	0	0	NOM	m a t o
+surf	s œ ʁ f	5_missing_final_consonant	5.57	0	0	NOM	s œ ʁ
+alias	a l j a s	5_missing_final_consonant	5.45	0	0	ADV	a l j a
+western	w ɛ s t ɛ ʁ n	12_other_lexical_or_en	5.19	0	0	NOM	w ɛ s t ə n
+tanks	t ɑ̃ k	12_other_lexical_or_en	4.62	0	0	NOM	t a ŋ k s
+pizzas	p i d z a	12_other_lexical_or_en	4.49	0	0	NOM	p i t s a
+girl	ɡ œ ʁ l	12_other_lexical_or_en	4.41	0	0	NOM	ɡ œ l
+gratis	ɡ ʁ a t i s	5_missing_final_consonant	4.39	0	0	ADV	ɡ ʁ a t i
+dûment	d y m ɑ̃	2_ent_truncated_noun_adj	4.32	0	0	ADV	d y m
+dealers	d i l œ ʁ	12_other_lexical_or_en	4.22	0	0	NOM	d i l ə z
+indulgent	ɛ̃ d y l ʒ ɑ̃	2_ent_truncated_noun_adj	4.19	0	0	ADJ	ɛ̃ d y l ʒ
+beurk	b œ ʁ k	12_other_lexical_or_en	4.01	0	0	ONO	b j u ə k
+gratos	ɡ ʁ a t o s	12_other_lexical_or_en	3.94	0	0	ADV	ɡ ʁ a t o
+axis	a k s i s	5_missing_final_consonant	3.87	0	0	NOM	a k s i
+paravent	p a ʁ a v ɑ̃	2_ent_truncated_noun_adj	3.85	0	0	NOM	p a ʁ a v
+vasistas	v a z i s t a s	5_missing_final_consonant	3.85	0	0	NOM	v a z i s t a
+tank	t ɑ̃ k	12_other_lexical_or_en	3.8	0	0	NOM	t a ŋ k
+homosexuel	o m o s ɛ k s y ɛ l	12_other_lexical_or_en	3.77	0	0	ADJ,NOM	o m o z ɛ k s y ɛ l
+ave	a v e	5_missing_final_consonant	3.75	0	0	NOM	a v
+nounours	n u n u ʁ s	5_missing_final_consonant	3.71	0	0	NOM	n u n u ʁ
+mayonnaise	m a j o n ɛ z	12_other_lexical_or_en	3.63	0	0	NOM	m ɛ j ɔ n ɛ z
+magnum	m a ɡ n ɔ m	8_gn_hard	3.62	0	0	NOM	m a ɲ ɔ m
+tequila	t e k i l a	12_other_lexical_or_en	3.52	0	0	NOM	t ə k i l a
+calife	k a l i f	12_other_lexical_or_en	3.5	0	0	NOM	k a l a j f
+idioties	i d j o s i	7_ti_t_vs_s	3.46	0	0	NOM	i d j o t i
+joker	ʒ o k ɛ ʁ	9_er_r_final	3.44	0	0	NOM	d ʒ o k ə
+jeans	d ʒ i n s	12_other_lexical_or_en	3.24	0	0	NOM	ʒ ɑ̃
+confident	k ɔ̃ f i d ɑ̃	2_ent_truncated_noun_adj	3.18	0	0	NOM	k ɔ̃ f i d
+week-ends	w i k ɛ n d	4_extra_final_s_z	3.13	0	0	NOM	w i k ɛ n d z
+loggia	l ɔ d ʒ j a	12_other_lexical_or_en	3.11	0	0	NOM	l ɔ ɡ j a
+écus	e k y	4_extra_final_s_z	3.11	0	0	NOM	e k y s
+cobaye	k o b a j	12_other_lexical_or_en	3.02	0	0	NOM	k o b ɛ j
+strip-teaseuse	s t ʁ i p t i z ø z	12_other_lexical_or_en	2.98	0	0	NOM	s t ʁ i p t i s j u s
+métis	m e t i s	5_missing_final_consonant	2.97	0	0	ADJ,NOM	m e t i
+authentiques	o t ɑ̃ t i k	1_espeak_en_th_hallucination	2.84	0	0	ADJ	ɔ s ə n t i k s
+coït	k ɔ i t	5_missing_final_consonant	2.84	0	0	NOM	k ɔ i
+entrelacs	ɑ̃ t ʁ ə l a	6_extra_final_consonant	2.84	0	0	NOM	ɑ̃ t ʁ ə l a k
+insipide	ɛ̃ s i p i d	12_other_lexical_or_en	2.84	0	0	ADJ	i n s i p a j d
+dancing	d ɑ̃ s i ŋ	12_other_lexical_or_en	2.7	0	0	NOM	d a n s i ŋ
+goulûment	ɡ u l y m ɑ̃	2_ent_truncated_noun_adj	2.7	0	0	ADV	ɡ u l y m
+milord	m i l ɔ ʁ	6_extra_final_consonant	2.66	0	0	NOM	m i l ɔ ʁ d
+folk	f ɔ l k	12_other_lexical_or_en	2.64	0	0	NOM	f o k
+relent	ʁ ə l ɑ̃	2_ent_truncated_noun_adj	2.64	0	0	NOM	ʁ ə l
+prompte	p ʁ ɔ̃ t	12_other_lexical_or_en	2.57	0	0	ADJ	p ʁ ɔ̃ p t
+toasts	t o s t	4_extra_final_s_z	2.56	0	0	NOM	t o s t s
+imper	ɛ̃ p ɛ ʁ	9_er_r_final	2.5	0	0	NOM	ɛ̃ p e
+authenticité	o t ɑ̃ t i s i t e	12_other_lexical_or_en	2.43	0	0	NOM	ɔ s ɛ n t i s i t e j
+vécus	v e k y	4_extra_final_s_z	2.43	0	0	ADJ,NOM,VER	v e k y s
+thermos	t ɛ ʁ m o s	5_missing_final_consonant	2.36	0	0	ADJ	t ɛ ʁ m o
+shampooing	ʃ ɑ̃ p w ɛ̃	12_other_lexical_or_en	2.35	0	0	NOM	ʃ ɑ̃ p ɔ w ɛ̃ ɡ
+cosmos	k ɔ s m o s	5_missing_final_consonant	2.34	0	0	NOM	k ɔ s m o
+stups	s t y p	12_other_lexical_or_en	2.26	0	0	ADJ,NOM	s t œ p s
+bienheureuse	b j ɛ̃ n ø ʁ ø z	12_other_lexical_or_en	2.23	0	0	ADJ,NOM	b j ɛ̃ ø ʁ ø z
+laps	l a p s	5_missing_final_consonant	2.23	0	0	NOM	l a p
+samovar	s a m o v a ʁ	12_other_lexical_or_en	2.23	0	0	NOM	s a m u v a
+boomer	b u m œ ʁ	9_er_r_final	2.19	0	0	NOM	b u m ə
+yin	j i n	12_other_lexical_or_en	2.17	0	0	NOM	j ɛ̃
+chiendent	ʃ j ɛ̃ d ɑ̃	2_ent_truncated_noun_adj	2.16	0	0	NOM	ʃ j ɛ̃ d
+embruns	ɑ̃ b ʁ œ̃	12_other_lexical_or_en	2.16	0	0	NOM	ɛ m b ʁ œ n z
+prurit	p ʁ y ʁ i t	5_missing_final_consonant	2.15	0	0	NOM	p ʁ y ʁ i
+reporters	ʁ ə p ɔ ʁ t ɛ ʁ	12_other_lexical_or_en	2.11	0	0	NOM	ʁ ə p ɔ ʁ t e
+container	k ɔ̃ t ɛ n ɛ ʁ	9_er_r_final	2.09	0	0	NOM	k ɔ̃ t ɛ n e
+faciès	f a s j ɛ s	5_missing_final_consonant	2.09	0	0	NOM	f a s j ɛ
+léthargie	l e t a ʁ ʒ i	1_espeak_en_th_hallucination	2.09	0	0	NOM	l e j s a d ʒ i
+meetings	m i t i ŋ	4_extra_final_s_z	2.09	0	0	NOM	m i t i ŋ z
+tramways	t ʁ a m w ɛ	12_other_lexical_or_en	2.09	0	0	NOM	t ʁ a m w e j z
+fervent	f ɛ ʁ v ɑ̃	2_ent_truncated_noun_adj	2.03	0	0	ADJ	f ɛ ʁ v
+pancréas	p ɑ̃ k ʁ e a s	5_missing_final_consonant	2.03	0	0	NOM	p ɑ̃ k ʁ e a
+contraignit	k ɔ̃ t ʁ ɛ ɲ i	5_missing_final_consonant	1.96	0	0	VER	k ɔ̃ t ʁ ɛ ɲ
+idiotie	i d j o s i	7_ti_t_vs_s	1.96	0	0	NOM	i d j o t i
+tunes	t y n	12_other_lexical_or_en	1.96	0	0	NOM	t j u n z
+cockpit	k ɔ k p i t	5_missing_final_consonant	1.93	0	0	NOM	k ɔ k p i
+bronzer	b ʁ ɔ̃ z e	6_extra_final_consonant	1.89	0	0	VER	b ʁ ɔ̃ z e ʁ
+crûment	k ʁ y m ɑ̃	2_ent_truncated_noun_adj	1.89	0	0	ADV	k ʁ y m
+saoulé	s u l e	12_other_lexical_or_en	1.89	0	0	VER	s a u l e
+schnaps	ʃ n a p s	5_missing_final_consonant	1.86	0	0	NOM	ʃ n a p
+sangsues	s ɑ̃ s y	12_other_lexical_or_en	1.85	0	0	NOM	s ɑ̃ ɡ s y
+buildings	b i l d i ŋ	4_extra_final_s_z	1.82	0	0	NOM	b i l d i ŋ z
+craignit	k ʁ ɛ ɲ i	5_missing_final_consonant	1.82	0	0	VER	k ʁ ɛ ɲ
+enthousiastes	ɑ̃ t u z j a s t	12_other_lexical_or_en	1.82	0	0	ADJ,NOM	ɛ n s a w z i a s t s
+referment	ʁ ə f ɛ ʁ m	3_ent_nasalized_verb	1.82	0	0	VER	ʁ ə f ɛ ʁ m ɑ̃
+acrobaties	a k ʁ o b a s i	7_ti_t_vs_s	1.76	0	0	NOM	a k ʁ o b a t i
+anthracite	ɑ̃ t ʁ a s i t	12_other_lexical_or_en	1.76	0	0	ADJ,NOM	a n s ʁ a s a j t
+geignant	ʒ ɛ ɲ ɑ̃	12_other_lexical_or_en	1.76	0	0	ADJ,VER	ʒ i ɲ ɑ̃
+marrent	m a ʁ	3_ent_nasalized_verb	1.76	0	0	VER	m a ʁ ɑ̃
+shillings	ʃ i l i ŋ	4_extra_final_s_z	1.73	0	0	NOM	ʃ i l i ŋ z
+occiput	ɔ k s i p y t	5_missing_final_consonant	1.69	0	0	NOM	ɔ k s i p y
+rallye	ʁ a l i	12_other_lexical_or_en	1.68	0	0	NOM	ʁ a l a j
+prophéties	p ʁ o f e s i	7_ti_t_vs_s	1.66	0	0	NOM	p ʁ o f e t i
+baby-sitting	b a b i s i t i ŋ	12_other_lexical_or_en	1.63	0	0	NOM	b e j b i s i t i ŋ
+hautbois	o b w a	12_other_lexical_or_en	1.62	0	0	NOM	o t b w a
+pater	p a t ɛ ʁ	9_er_r_final	1.62	0	0	NOM	p a t e
+contresens	k ɔ̃ t ʁ ə s ɑ̃ s	12_other_lexical_or_en	1.55	0	0	NOM	k ɔ̃ t ʁ ə z ɛ n
+samovars	s a m o v a ʁ	12_other_lexical_or_en	1.55	0	0	NOM	s a m u v a z
+cameraman	k a m e ʁ a m a n	12_other_lexical_or_en	1.54	0	0	NOM	k a m ʁ a m a n
+syphilis	s i f i l i s	5_missing_final_consonant	1.53	0	0	NOM	s i f i l i
+contrecoup	k ɔ̃ t ʁ ə k u	6_extra_final_consonant	1.49	0	0	NOM	k ɔ̃ t ʁ ə k u p
+hétérosexuel	e t e ʁ o s ɛ k s y ɛ l	12_other_lexical_or_en	1.49	0	0	ADJ	e t e ʁ o z ɛ k s y ɛ l
+madras	m a d ʁ a s	5_missing_final_consonant	1.49	0	0	NOM	m a d ʁ a
+myosotis	m j o z o t i s	12_other_lexical_or_en	1.49	0	0	NOM	m j o z o t i
+reculent	ʁ ə k y l	3_ent_nasalized_verb	1.49	0	0	VER	ʁ ə k y l ɑ̃
+succion	s y s j ɔ̃	12_other_lexical_or_en	1.49	0	0	NOM	s u t ʃ j ɔ̃
+écroulent	e k ʁ u l	3_ent_nasalized_verb	1.49	0	0	VER	e k ʁ u l ɑ̃
+ingrédient	ɛ̃ ɡ ʁ e d j ɑ̃	2_ent_truncated_noun_adj	1.48	0	0	NOM	ɛ̃ ɡ ʁ e d j
+rigolent	ʁ i ɡ ɔ l	3_ent_nasalized_verb	1.46	0	0	VER	ʁ i ɡ o l ɑ̃
+waters	w a t ɛ ʁ	12_other_lexical_or_en	1.46	0	0	NOM	w ɔ t ə z
+plinthes	p l ɛ̃ t	1_espeak_en_th_hallucination	1.42	0	0	NOM	p l i n z z
+sympathisants	s ɛ̃ p a t i z ɑ̃	12_other_lexical_or_en	1.42	0	0	ADJ,NOM	s i m p ə s i s ə n t s
+zigzaguant	z i ɡ z a ɡ ɑ̃	12_other_lexical_or_en	1.42	0	0	VER	z i ɡ z a ɡ w a n
+écoulent	e k u l	3_ent_nasalized_verb	1.42	0	0	VER	e k u l ɑ̃
+gaspacho	ɡ a s p a t ʃ o	12_other_lexical_or_en	1.38	0	0	NOM	ɡ a s p a ʃ o
+psychopathes	p s i k o p a t	12_other_lexical_or_en	1.38	0	0	NOM	s a j k o p e j z z
+audimat	o d i m a t	5_missing_final_consonant	1.37	0	0	NOM	o d i m a
+hit	i t	5_missing_final_consonant	1.37	0	0	NOM	i
+monopoly	m o n o p o l i	12_other_lexical_or_en	1.37	0	0	NOM	m ə n ɔ p ə l i
+baroud	b a ʁ u d	5_missing_final_consonant	1.35	0	0	NOM	b a ʁ u
+berk	b ɛ ʁ k	12_other_lexical_or_en	1.35	0	0	ONO	b œ k
+dissimulent	d i s i m y l	3_ent_nasalized_verb	1.35	0	0	VER	d i s i m y l ɑ̃
+froment	f ʁ o m ɑ̃	2_ent_truncated_noun_adj	1.35	0	0	NOM	f ʁ o m
+volubilis	v o l y b i l i s	12_other_lexical_or_en	1.35	0	0	NOM	v o l y b i l i
+strings	s t ʁ i ŋ	4_extra_final_s_z	1.31	0	0	NOM	s t ʁ i ŋ z
+angélus	ɑ̃ ʒ e l y s	5_missing_final_consonant	1.28	0	0	NOM	ɑ̃ ʒ e l y
+enferment	ɑ̃ f ɛ ʁ m	3_ent_nasalized_verb	1.28	0	0	VER	ɑ̃ f ɛ ʁ m ɑ̃
+onguents	ɔ̃ ɡ ɑ̃	5_missing_final_consonant	1.28	0	0	NOM	ɔ̃ ɡ
+raz	ʁ a	6_extra_final_consonant	1.28	0	0	NOM	ʁ a z
+térébenthine	t e ʁ e b ɑ̃ t i n	1_espeak_en_th_hallucination	1.28	0	0	NOM	t e j ʁ e j b ɛ n s a j n
+vermouth	v ɛ ʁ m u t	1_espeak_en_th_hallucination	1.28	0	0	NOM	v œ m ə s
+anthrax	ɑ̃ t ʁ a k s	12_other_lexical_or_en	1.26	0	0	NOM	a n s ʁ a k s
+cobayes	k o b a j	12_other_lexical_or_en	1.25	0	0	NOM	k o b ɛ j
+amaryllis	a m a ʁ i l i s	5_missing_final_consonant	1.22	0	0	NOM	a m a ʁ i l i
+insipides	ɛ̃ s i p i d	12_other_lexical_or_en	1.22	0	0	ADJ	i n s i p a j d z
+parpaings	p a ʁ p ɛ̃	6_extra_final_consonant	1.22	0	0	NOM	p a ʁ p ɛ̃ ɡ
+séquoia	s e k o j a	11_qu_kw_vs_k	1.22	0	0	NOM	s e k w a a
+bazooka	b a z u k a	12_other_lexical_or_en	1.21	0	0	NOM	b a z o o k a
+sympathisé	s ɛ̃ p a t i z e	12_other_lexical_or_en	1.21	0	0	VER	s i m p ə s i s e j
+squat	s k w a t	5_missing_final_consonant	1.2	0	0	NOM	s k w a
+aloès	a l o ɛ s	5_missing_final_consonant	1.15	0	0	NOM	a l ɔ ɛ
+apothicaire	a p o t i k ɛ ʁ	1_espeak_en_th_hallucination	1.15	0	0	NOM	a p ɔ s i k ɛ ʁ
+auburn	o b œ ʁ n	12_other_lexical_or_en	1.15	0	0	ADJ	ɔ b œ n
+doigté	d w a t e	12_other_lexical_or_en	1.15	0	0	NOM,VER	d w a ɡ t e
+fervents	f ɛ ʁ v ɑ̃	5_missing_final_consonant	1.15	0	0	ADJ	f ɛ ʁ v
+fez	f ɛ z	12_other_lexical_or_en	1.15	0	0	NOM	f e
+instit	ɛ̃ s t i t	5_missing_final_consonant	1.15	0	0	NOM	ɛ̃ s t i
+pressens	p ʁ e s ɑ̃	6_extra_final_consonant	1.15	0	0	VER	p ʁ e s ɑ̃ n
+pubis	p y b i s	5_missing_final_consonant	1.15	0	0	NOM	p y b i
+ressers	ʁ ə s ɛ ʁ	12_other_lexical_or_en	1.13	0	0	VER	ʁ ə s e
+consens	k ɔ̃ s ɑ̃	6_extra_final_consonant	1.12	0	0	VER	k ɔ̃ s ɑ̃ n
+trolls	t ʁ ɔ l	4_extra_final_s_z	1.11	0	0	NOM	t ʁ ɔ l z
+blue-jean	b l u d ʒ i n	12_other_lexical_or_en	1.08	0	0	NOM	b l y ʒ ɑ̃
+freezer	f ʁ i z œ ʁ	9_er_r_final	1.08	0	0	NOM	f ʁ i z ə
+hibiscus	i b i s k y s	5_missing_final_consonant	1.08	0	0	NOM	i b i s k y
+cannabis	k a n a b i s	5_missing_final_consonant	1.05	0	0	NOM	k a n a b i
+sangsue	s ɑ̃ s y	12_other_lexical_or_en	1.05	0	0	NOM	s ɑ̃ ɡ s y
+démarrent	d e m a ʁ	3_ent_nasalized_verb	1.04	0	0	VER	d e m a ʁ ɑ̃
+nursery	n œ ʁ s ə ʁ i	12_other_lexical_or_en	1.04	0	0	NOM	n œ s ə ʁ i
+craignos	k ʁ ɛ ɲ o s	5_missing_final_consonant	1.02	0	0	ADJ	k ʁ ɛ ɲ o
+haïs	a i	4_extra_final_s_z	1.01	0	0	ADJ,VER	a i s
+kung-fu	k u ŋ f u	12_other_lexical_or_en	1.01	0	0	NOM	k œ̃ ɡ f y
+oblong	o b l ɔ̃	6_extra_final_consonant	1.01	0	0	ADJ	ɔ b l ɔ̃ ɡ
+ondulent	ɔ̃ d y l	3_ent_nasalized_verb	1.01	0	0	VER	ɔ̃ d y l ɑ̃
+outremer	u t ʁ ə m ɛ ʁ	9_er_r_final	1.01	0	0	ADJ,NOM	u t ʁ ə m e
+plinthe	p l ɛ̃ t	1_espeak_en_th_hallucination	1.01	0	0	NOM	p l i n z
+posters	p ɔ s t ɛ ʁ	12_other_lexical_or_en	1.01	0	0	ADJ,NOM	p ɔ s t e
+psyché	p s i ʃ e	10_ch_k_vs_sh	1.01	0	0	NOM	p s i k ə a k s ɑ̃ t ɛ ɡ y
+shooté	ʃ u t e	6_extra_final_consonant	1.01	0	0	VER	ʃ u t e j
+spots	s p ɔ t	4_extra_final_s_z	1.01	0	0	NOM	s p ɔ t s
+poncho	p ɔ̃ t ʃ o	12_other_lexical_or_en	1.0	0	0	NOM	p ɔ̃ ʃ o
+détergent	d e t ɛ ʁ ʒ ɑ̃	2_ent_truncated_noun_adj	0.99	0	0	ADJ,NOM	d e t ɛ ʁ ʒ
+call-girl	k ɔ l ɡ œ ʁ l	12_other_lexical_or_en	0.98	0	0	NOM	k ɔ l ɡ œ l
+repent	ʁ ə p ɑ̃	2_ent_truncated_noun_adj	0.96	0	0	VER	ʁ ə p
+barrent	b a ʁ	3_ent_nasalized_verb	0.95	0	0	VER	b a ʁ ɑ̃
+cucul	k y k y	6_extra_final_consonant	0.95	0	0	ADJ	k y k y l
+dégringolent	d e ɡ ʁ ɛ̃ ɡ ɔ l	3_ent_nasalized_verb	0.95	0	0	VER	d e ɡ ʁ ɛ̃ ɡ o l ɑ̃
+ingénument	ɛ̃ ʒ e n y m ɑ̃	2_ent_truncated_noun_adj	0.95	0	0	ADV	ɛ̃ ʒ e n y m
+parthe	p a ʁ t	1_espeak_en_th_hallucination	0.95	0	0	ADJ	p a z
+rocking-chair	ʁ ɔ k i ŋ t ʃ ɛ ʁ	12_other_lexical_or_en	0.95	0	0	NOM	ʁ ɔ k i ŋ ʃ ɛ ʁ
+tétanos	t e t a n o s	5_missing_final_consonant	0.95	0	0	NOM	t e t a n o
+lithium	l i t j ɔ m	1_espeak_en_th_hallucination	0.94	0	0	NOM	l i s i j ə m
+raffolent	ʁ a f ɔ l	3_ent_nasalized_verb	0.94	0	0	VER	ʁ a f o l ɑ̃
+mile	m a j l	12_other_lexical_or_en	0.9	0	0	NOM	m i l
+survolent	s y ʁ v ɔ l	3_ent_nasalized_verb	0.9	0	0	VER	s y ʁ v ɔ l ɑ̃
+non-stop	n ɔ n s t ɔ p	12_other_lexical_or_en	0.89	0	0	ADJ	n ɔ̃ s t ɔ p
+bisexuel	b i s ɛ k s y ɛ l	12_other_lexical_or_en	0.88	0	0	ADJ	b i z ɛ k s y ɛ l
+consolent	k ɔ̃ s ɔ l	3_ent_nasalized_verb	0.88	0	0	VER	k ɔ̃ s o l ɑ̃
+enthousiasmait	ɑ̃ t u z j a s m ɛ	12_other_lexical_or_en	0.88	0	0	VER	ɛ n s a w z i a z m e j t
+forcing	f ɔ ʁ s i ŋ	12_other_lexical_or_en	0.88	0	0	NOM	f ɔ s i ŋ
+hétérosexuelle	e t e ʁ o s ɛ k s y ɛ l	12_other_lexical_or_en	0.88	0	0	ADJ	e t e ʁ o z ɛ k s y ɛ l
+jingle	d ʒ i n ɡ œ l	12_other_lexical_or_en	0.88	0	0	NOM	ʒ ɛ̃ ɡ l
+plexus	p l ɛ k s y s	5_missing_final_consonant	0.88	0	0	NOM	p l ɛ k s y
+postillonnant	p ɔ s t i j o n ɑ̃	12_other_lexical_or_en	0.88	0	0	VER	p o s t i l ɔ n ɑ̃
+rythmait	ʁ i t m ɛ	1_espeak_en_th_hallucination	0.88	0	0	VER	ʁ i s m e j t
+saoulait	s u l ɛ	12_other_lexical_or_en	0.88	0	0	VER	s a u l ɛ
+anorexie	a n o ʁ ɛ k s i	12_other_lexical_or_en	0.87	0	0	NOM	a n o ʁ ɛ ɡ z i
+arthrose	a ʁ t ʁ o z	12_other_lexical_or_en	0.86	0	0	NOM	a s ʁ o z
+herpès	ɛ ʁ p ɛ s	5_missing_final_consonant	0.86	0	0	NOM	ɛ ʁ p ɛ
+baby-sitters	b a b i s i t œ ʁ	12_other_lexical_or_en	0.85	0	0	NOM	b e j b i s i t e
+scotché	s k ɔ t ʃ e	12_other_lexical_or_en	0.85	0	0	VER	s k ə t ʃ e j
+tune	t y n	12_other_lexical_or_en	0.85	0	0	NOM	t j u n
+machos	m a t ʃ o	12_other_lexical_or_en	0.84	0	0	ADJ,NOM	m a ʃ o
+philanthrope	f i l ɑ̃ t ʁ ɔ p	1_espeak_en_th_hallucination	0.84	0	0	NOM	f i l a n s ʁ o p
+stand-by	s t ɑ̃ d b a j	12_other_lexical_or_en	0.83	0	0	NOM	s t ɑ̃ d b i
+acrobatie	a k ʁ o b a s i	7_ti_t_vs_s	0.81	0	0	NOM	a k ʁ o b a t i
+bleds	b l ɛ d	4_extra_final_s_z	0.81	0	0	NOM	b l ɛ d z
+dancings	d ɑ̃ s i ŋ	12_other_lexical_or_en	0.81	0	0	NOM	d a n s i ŋ z
+dodus	d o d y	12_other_lexical_or_en	0.81	0	0	ADJ	d o d y s
+férus	f e ʁ y	4_extra_final_s_z	0.81	0	0	ADJ	f e ʁ y s
+hétérosexualité	e t e ʁ o s ɛ k s y a l i t e	12_other_lexical_or_en	0.81	0	0	NOM	e t e ʁ o z ɛ k s y a l i t e
+ibis	i b i s	5_missing_final_consonant	0.81	0	0	NOM	i b i
+indûment	ɛ̃ d y m ɑ̃	2_ent_truncated_noun_adj	0.81	0	0	ADV	ɛ̃ d y m
+pis-aller	p i z a l e	12_other_lexical_or_en	0.81	0	0	NOM	p j a l e
+semailles	s ə m a j	12_other_lexical_or_en	0.81	0	0	NOM	s i m e j l z
+hypothermie	i p o t ɛ ʁ m i	1_espeak_en_th_hallucination	0.8	0	0	NOM	a j p o s œ m i
+onguent	ɔ̃ ɡ ɑ̃	2_ent_truncated_noun_adj	0.79	0	0	NOM	ɔ̃ ɡ
+strip-teaseuses	s t ʁ i p t i z ø z	12_other_lexical_or_en	0.79	0	0	NOM	s t ʁ i p t i s j u s z
+anthropologie	ɑ̃ t ʁ o p o l o ʒ i	1_espeak_en_th_hallucination	0.78	0	0	NOM	a n s ʁ ə p ɔ l ə d ʒ i
+soûls	s u	6_extra_final_consonant	0.78	0	0	ADJ	s u l
+rotary	ʁ o t a ʁ i	12_other_lexical_or_en	0.76	0	0	NOM	ʁ o t ə ʁ i
+charter	ʃ a ʁ t ɛ ʁ	9_er_r_final	0.75	0	0	NOM	ʃ a ʁ t e
+indulgents	ɛ̃ d y l ʒ ɑ̃	5_missing_final_consonant	0.75	0	0	ADJ	ɛ̃ d y l ʒ
+baby-foot	b a b i f u t	12_other_lexical_or_en	0.74	0	0	NOM	b e j b i f u t
+blanchiment	b l ɑ̃ ʃ i m ɑ̃	2_ent_truncated_noun_adj	0.74	0	0	NOM	b l ɑ̃ ʃ i m
+chantilly	ʃ ɑ̃ t i j i	12_other_lexical_or_en	0.74	0	0	NOM	t ʃ a n t ə l i
+guet-apens	ɡ ɛ t a p ɑ̃	12_other_lexical_or_en	0.74	0	0	NOM	ɡ ɛ t a p ɛ n
+loggias	l ɔ d ʒ j a	12_other_lexical_or_en	0.74	0	0	NOM	l ɔ ɡ j a
+maous	m a u s	5_missing_final_consonant	0.74	0	0	ADJ	m a u
+pullulent	p y l y l	3_ent_nasalized_verb	0.74	0	0	VER	p y l y l ɑ̃
+tutus	t y t y	4_extra_final_s_z	0.74	0	0	NOM	t y t y s
+ténus	t e n y	4_extra_final_s_z	0.74	0	0	ADJ	t e n y s
+ventripotent	v ɑ̃ t ʁ i p o t ɑ̃	2_ent_truncated_noun_adj	0.74	0	0	ADJ,NOM	v ɑ̃ t ʁ i p o t
+cathéter	k a t e t ɛ ʁ	9_er_r_final	0.73	0	0	NOM	k a t e t e
+méthadone	m e t a d ɔ n	1_espeak_en_th_hallucination	0.73	0	0	NOM	m e j s a d o n
+convaincs	k ɔ̃ v ɛ̃	6_extra_final_consonant	0.72	0	0	VER	k ɔ̃ v ɛ̃ k
+pin-up	p i n œ p	12_other_lexical_or_en	0.71	0	0	NOM	p ɛ̃ œ p
+convainc	k ɔ̃ v ɛ̃	6_extra_final_consonant	0.7	0	0	VER	k ɔ̃ v ɛ̃ k
+méthane	m e t a n	1_espeak_en_th_hallucination	0.7	0	0	NOM	m e j s e j n
+bisexuels	b i s ɛ k s y ɛ l	12_other_lexical_or_en	0.69	0	0	ADJ	b i z ɛ k s y ɛ l
+coccyx	k ɔ k s i s	12_other_lexical_or_en	0.69	0	0	NOM	k ɔ k s i k s
+hit-parade	i t p a ʁ a d	12_other_lexical_or_en	0.69	0	0	NOM	i p a ʁ a d
+affolent	a f ɔ l	3_ent_nasalized_verb	0.68	0	0	VER	a f o l ɑ̃
+gazer	ɡ a z e	9_er_r_final	0.68	0	0	VER	ɡ a z ʁ
+gesticulent	ʒ ɛ s t i k y l	3_ent_nasalized_verb	0.68	0	0	VER	ʒ ɛ s t i k y l ɑ̃
+grooms	ɡ ʁ u m	4_extra_final_s_z	0.68	0	0	NOM	ɡ ʁ u m z
+irrespect	i ʁ ɛ s p ɛ	6_extra_final_consonant	0.68	0	0	NOM	i ʁ ɛ s p ɛ k t
+pathos	p a t o s	12_other_lexical_or_en	0.68	0	0	NOM	p e j s ɔ s
+samurai	s a m u ʁ a j	12_other_lexical_or_en	0.68	0	0	NOM	s a m y ʁ e
+saoulés	s u l e	12_other_lexical_or_en	0.68	0	0	VER	s a u l e
+maghrébins	m a ɡ ʁ e b ɛ̃	12_other_lexical_or_en	0.67	0	0	NOM	m a ɡ ʁ e j b i n z
+homosexuelles	o m o s ɛ k s y ɛ l	12_other_lexical_or_en	0.66	0	0	ADJ,NOM	o m o z ɛ k s y ɛ l
+mamy	m a m i	12_other_lexical_or_en	0.66	0	0	NOM	m e j m i
+bagarrent	b a ɡ a ʁ	3_ent_nasalized_verb	0.64	0	0	VER	b a ɡ a ʁ ɑ̃
+flemmard	f l ɛ m a ʁ	12_other_lexical_or_en	0.63	0	0	ADJ,NOM	f l ɑ̃ m a ʁ
+homosexuelle	o m o s ɛ k s y ɛ l	12_other_lexical_or_en	0.63	0	0	ADJ,NOM	o m o z ɛ k s y ɛ l
+iguane	i ɡ w a n	12_other_lexical_or_en	0.63	0	0	NOM	i ɡ a n
+kasher	k a ʃ ɛ ʁ	9_er_r_final	0.63	0	0	ADJ	k a ʃ e
+aneth	a n ɛ t	1_espeak_en_th_hallucination	0.61	0	0	NOM	e j n ə s
+cha-cha-cha	t ʃ a t ʃ a t ʃ a	12_other_lexical_or_en	0.61	0	0	NOM	ʃ a ʃ a ʃ a
+croc-en-jambe	k ʁ o k ɑ̃ ʒ ɑ̃ b	12_other_lexical_or_en	0.61	0	0	NOM	k ʁ o ɑ̃ ʒ ɑ̃ b
+non-agression	n ɔ n a ɡ ʁ ɛ s j ɔ̃	12_other_lexical_or_en	0.61	0	0	NOM	n ɔ̃ a ɡ ʁ ɛ s j ɔ̃
+rythmés	ʁ i t m e	1_espeak_en_th_hallucination	0.61	0	0	ADJ,VER	ʁ i s m e j z
+shampooings	ʃ ɑ̃ p w ɛ̃	12_other_lexical_or_en	0.61	0	0	NOM	ʃ ɑ̃ p ɔ w ɛ̃ ɡ
+smokings	s m ɔ k i ŋ	4_extra_final_s_z	0.61	0	0	NOM	s m ɔ k i ŋ z
+décadent	d e k a d ɑ̃	2_ent_truncated_noun_adj	0.6	0	0	ADJ,NOM	d e k a d
+écosystème	e k o s i s t ɛ m	12_other_lexical_or_en	0.59	0	0	NOM	e k o z i s t ɛ m
+bipède	b i p ɛ d	12_other_lexical_or_en	0.58	0	0	ADJ,NOM	b a j p i d
+pacs	p a k s	5_missing_final_consonant	0.58	0	0	NOM	p a k
+triumvirat	t ʁ i j ɔ m v i ʁ a	12_other_lexical_or_en	0.57	0	0	NOM	t ʁ i y m v i ʁ a
+thrombose	t ʁ ɔ̃ b o z	12_other_lexical_or_en	0.56	0	0	NOM	s ʁ ɔ m b o s
+psychosomatique	p s i k o s o m a t i k	12_other_lexical_or_en	0.55	0	0	ADJ	p s i k o z o m a t i k
+améthystes	a m e t i s t	12_other_lexical_or_en	0.54	0	0	NOM	a m e j s i s t s
+asexuée	a s ɛ k s y e	12_other_lexical_or_en	0.54	0	0	ADJ	a z ɛ k s y e
+asocial	a s o s j a l	12_other_lexical_or_en	0.54	0	0	ADJ,NOM	a z o s j a l
+contrecoups	k ɔ̃ t ʁ ə k u	6_extra_final_consonant	0.54	0	0	NOM	k ɔ̃ t ʁ ə k u p
+coïts	k ɔ i t	5_missing_final_consonant	0.54	0	0	NOM	k ɔ i
+craignis	k ʁ ɛ ɲ i	5_missing_final_consonant	0.54	0	0	VER	k ʁ ɛ ɲ
+découlent	d e k u l	3_ent_nasalized_verb	0.54	0	0	VER	d e k u l ɑ̃
+grandiloquent	ɡ ʁ ɑ̃ d i l o k ɑ̃	2_ent_truncated_noun_adj	0.54	0	0	ADJ	ɡ ʁ ɑ̃ d i l o k
+hollywoodiens	ɔ l i w u d j ɛ̃	12_other_lexical_or_en	0.54	0	0	ADJ	ɔ l j w ɔ o d j ɛ̃
+ignominies	i ɲ o m i n i	12_other_lexical_or_en	0.54	0	0	NOM	i n j o m i n i
+iguanes	i ɡ w a n	12_other_lexical_or_en	0.54	0	0	NOM	i ɡ a n
+jerk	d ʒ ɛ ʁ k	12_other_lexical_or_en	0.54	0	0	NOM	d ʒ œ k
+linéaments	l i n e a m ɑ̃	5_missing_final_consonant	0.54	0	0	NOM	l i n e a m
+léthargique	l e t a ʁ ʒ i k	1_espeak_en_th_hallucination	0.54	0	0	ADJ	l e j s a d ʒ i k
+music-halls	m y z i k ɔ l	12_other_lexical_or_en	0.54	0	0	NOM	m y z i k ɔ l z
+omnipotent	ɔ m n i p o t ɑ̃	2_ent_truncated_noun_adj	0.54	0	0	ADJ	ɔ m n i p o t
+outsider	a w t s a j d œ ʁ	9_er_r_final	0.54	0	0	NOM	a w t s a j d ə
+ratiocinations	ʁ a s j o s i n a s j ɔ̃	7_ti_t_vs_s	0.54	0	0	NOM	ʁ a t j o s i n a s j ɔ̃
+stéthoscope	s t e t o s k ɔ p	12_other_lexical_or_en	0.54	0	0	NOM	s t e j s ə s k o p
+succulents	s y k y l ɑ̃	5_missing_final_consonant	0.54	0	0	ADJ	s y k y l
+testaments	t ɛ s t a m ɑ̃	5_missing_final_consonant	0.54	0	0	NOM	t ɛ s t a m
+zoner	z o n e	9_er_r_final	0.54	0	0	VER	z o n ʁ
+équarries	e k a ʁ i	11_qu_kw_vs_k	0.54	0	0	ADJ,VER	e k w a ʁ i
+éros	e ʁ o s	5_missing_final_consonant	0.54	0	0	NOM	e ʁ o
+étiolent	e t j ɔ l	3_ent_nasalized_verb	0.54	0	0	VER	e t j o l ɑ̃
+casher	k a ʃ ɛ ʁ	9_er_r_final	0.53	0	0	ADJ	k a ʃ e
+annulent	a n y l	3_ent_nasalized_verb	0.52	0	0	VER	a n y l ɑ̃
+ethniques	ɛ t n i k	1_espeak_en_th_hallucination	0.52	0	0	ADJ	ɛ s n i k s
+yogi	j o ɡ i	12_other_lexical_or_en	0.52	0	0	NOM	j o ʒ i
+ayatollah	a j a t o l a	12_other_lexical_or_en	0.5	0	0	NOM	ɛ j a t ɔ l a
+dan	d a n	5_missing_final_consonant	0.49	0	0	NOM	d a
+avent	a v ɑ̃	2_ent_truncated_noun_adj	0.47	0	0	NOM	a v
+charters	ʃ a ʁ t ɛ ʁ	12_other_lexical_or_en	0.47	0	0	NOM	ʃ a ʁ t e
+déambulent	d e ɑ̃ b y l	3_ent_nasalized_verb	0.47	0	0	VER	d e ɑ̃ b y l ɑ̃
+déboulent	d e b u l	3_ent_nasalized_verb	0.47	0	0	VER	d e b u l ɑ̃
+décadents	d e k a d ɑ̃	5_missing_final_consonant	0.47	0	0	ADJ,NOM	d e k a d
+désolidariser	d e s o l i d a ʁ i z e	12_other_lexical_or_en	0.47	0	0	VER	d e z o l i d a ʁ i z e
+enflamment	ɑ̃ f l a m	3_ent_nasalized_verb	0.47	0	0	VER	ɑ̃ f l a m ɑ̃
+farniente	f a ʁ n j ɛ n t e	12_other_lexical_or_en	0.47	0	0	NOM	f a ʁ n j ɛ̃ t
+ingénus	ɛ̃ ʒ e n y	4_extra_final_s_z	0.47	0	0	ADJ,NOM	ɛ̃ ʒ e n y s
+isolent	i z ɔ l	3_ent_nasalized_verb	0.47	0	0	VER	i z o l ɑ̃
+menhirs	m e n i ʁ	12_other_lexical_or_en	0.47	0	0	NOM	m ɑ̃ n i ʁ
+paravents	p a ʁ a v ɑ̃	5_missing_final_consonant	0.47	0	0	NOM	p a ʁ a v
+philanthropie	f i l ɑ̃ t ʁ o p i	1_espeak_en_th_hallucination	0.47	0	0	NOM	f i l a n s ʁ o p a j
+placebo	p l a s e b o	12_other_lexical_or_en	0.47	0	0	NOM	p l a s b o
+plexiglas	p l ɛ k s i ɡ l a s	5_missing_final_consonant	0.47	0	0	NOM	p l ɛ k s i ɡ l a
+profitions	p ʁ o f i t j ɔ̃	12_other_lexical_or_en	0.47	0	0	VER	p ʁ o f i s j ɔ̃
+propitiatoire	p ʁ o p i s j a t w a ʁ	12_other_lexical_or_en	0.47	0	0	ADJ	p ʁ o p i t j a t w a ʁ
+sympathiser	s ɛ̃ p a t i z e	12_other_lexical_or_en	0.47	0	0	VER	s i m p ə s a j z ə
+synopsis	s i n ɔ p s i s	5_missing_final_consonant	0.47	0	0	NOM	s i n ɔ p s i
+échotiers	e k o t j e	10_ch_k_vs_sh	0.47	0	0	NOM	e ʃ o t j e
+polyester	p o l i ɛ s t ɛ ʁ	9_er_r_final	0.46	0	0	NOM	p o l j ɛ s t e
+bookmakers	b u k m ɛ k œ ʁ	4_extra_final_s_z	0.45	0	0	NOM	b u k m ɛ k œ ʁ z
+gambas	ɡ ɑ̃ b a s	5_missing_final_consonant	0.45	0	0	NOM	ɡ ɑ̃ b a
+shootée	ʃ u t e	6_extra_final_consonant	0.45	0	0	VER	ʃ u t e j
+surnomment	s y ʁ n ɔ m	3_ent_nasalized_verb	0.44	0	0	VER	s y ʁ n ɔ m ɑ̃
+envient	ɑ̃ v i	12_other_lexical_or_en	0.42	0	0	VER	ɑ̃ v j ɛ̃
+folks	f ɔ l k	12_other_lexical_or_en	0.42	0	0	NOM	f o k s
+jet-set	d ʒ ɛ t s ɛ t	12_other_lexical_or_en	0.42	0	0	NOM	ʒ ɛ s ɛ t
+saloons	s a l u n	4_extra_final_s_z	0.42	0	0	NOM	s a l u n z
+anachorète	a n a k o ʁ ɛ t	10_ch_k_vs_sh	0.41	0	0	NOM	a n a ʃ o ʁ ɛ t
+assomment	a s ɔ m	3_ent_nasalized_verb	0.41	0	0	VER	a s ɔ m ɑ̃
+broncho-pneumonie	b ʁ ɔ̃ k o p n ø m o n i	10_ch_k_vs_sh	0.41	0	0	NOM	b ʁ ɔ̃ ʃ o p n ø m o n i
+bungalows	b œ̃ ɡ a l o	12_other_lexical_or_en	0.41	0	0	NOM	b œ ŋ ɡ a l o z
+chewing-gums	ʃ w i ŋ ɡ ɔ m	12_other_lexical_or_en	0.41	0	0	NOM	t ʃ u i ŋ ɡ ɔ m
+confidents	k ɔ̃ f i d ɑ̃	5_missing_final_consonant	0.41	0	0	NOM	k ɔ̃ f i d
+continus	k ɔ̃ t i n y	4_extra_final_s_z	0.41	0	0	ADJ,NOM	k ɔ̃ t i n y s
+dessaoulé	d e s u l e	12_other_lexical_or_en	0.41	0	0	VER	d ɛ s a u l e
+divaguant	d i v a ɡ ɑ̃	12_other_lexical_or_en	0.41	0	0	VER	d i v a ɡ w a n
+déficiente	d e f i s j ɑ̃ t	5_missing_final_consonant	0.41	0	0	ADJ	d e f i s j ɑ̃
+dépayse	d e p e i z	12_other_lexical_or_en	0.41	0	0	VER	d e p ɛ i
+enroulent	ɑ̃ ʁ u l	3_ent_nasalized_verb	0.41	0	0	VER	ɑ̃ ʁ u l ɑ̃
+entregent	ɑ̃ t ʁ ə ʒ ɑ̃	2_ent_truncated_noun_adj	0.41	0	0	NOM	ɑ̃ t ʁ ə ʒ
+ethnologie	ɛ t n o l o ʒ i	1_espeak_en_th_hallucination	0.41	0	0	NOM	ɛ s n ə l o d ʒ i
+geysers	ʒ ɛ z ɛ ʁ	12_other_lexical_or_en	0.41	0	0	NOM	ʒ i z e
+impers	ɛ̃ p ɛ ʁ	12_other_lexical_or_en	0.41	0	0	NOM	ɛ̃ p e
+maghrébines	m a ɡ ʁ e b i n	12_other_lexical_or_en	0.41	0	0	ADJ,NOM	m a ɡ ʁ e j b a j n z
+misanthropie	m i z ɑ̃ t ʁ o p i	12_other_lexical_or_en	0.41	0	0	NOM	m i s a n s ʁ o p a j
+muezzin	m y ɛ d z i n	12_other_lexical_or_en	0.41	0	0	NOM	m y ɛ z z ɛ̃
+négligents	n e ɡ l i ʒ ɑ̃	5_missing_final_consonant	0.41	0	0	ADJ,NOM	n e ɡ l i ʒ
+quetsches	k w ɛ t ʃ	11_qu_kw_vs_k	0.41	0	0	NOM	k ɛ t ʃ
+raout	ʁ a u t	5_missing_final_consonant	0.41	0	0	NOM	ʁ a u
+revécut	ʁ ə v e k y	12_other_lexical_or_en	0.41	0	0	VER	ʁ i v e j k œ t
+rythment	ʁ i t m	1_espeak_en_th_hallucination	0.41	0	0	VER	ʁ i s m ə n t
+rythmiques	ʁ i t m i k	1_espeak_en_th_hallucination	0.41	0	0	ADJ,NOM	ʁ i s m i k s
+saint-émilion	s ɛ̃ t e m i l j ɔ̃	12_other_lexical_or_en	0.41	0	0	NOM	s ɛ̃ e m i l j ɔ̃
+saoulée	s u l e	12_other_lexical_or_en	0.41	0	0	VER	s a u l e
+sympathisait	s ɛ̃ p a t i z ɛ	12_other_lexical_or_en	0.41	0	0	VER	s i m p ə s i s e j t
+toundra	t u n d ʁ a	12_other_lexical_or_en	0.41	0	0	NOM	t a w n d ʁ ə
+équarrisseur	e k a ʁ i s œ ʁ	11_qu_kw_vs_k	0.41	0	0	NOM	e k w a ʁ i s œ ʁ
+dribbles	d ʁ i b l	4_extra_final_s_z	0.4	0	0	NOM,VER	d ʁ i b l z
+sympathise	s ɛ̃ p a t i z	12_other_lexical_or_en	0.4	0	0	VER	s i m p ə s a j z
+polaroid	p o l a ʁ o i d	12_other_lexical_or_en	0.39	0	0	NOM	p o l a ʁ w a
+machiste	m a t ʃ i s t	12_other_lexical_or_en	0.38	0	0	ADJ	m a ʃ i s t
+arctique	a ʁ k t i k	12_other_lexical_or_en	0.37	0	0	ADJ	a ʁ t i k
+rhésus	ʁ e z y s	5_missing_final_consonant	0.37	0	0	NOM	ʁ e z y
+bazookas	b a z u k a	12_other_lexical_or_en	0.36	0	0	NOM	b a z o o k a
+derby	d ɛ ʁ b i	12_other_lexical_or_en	0.36	0	0	NOM	d a b i
+menthol	m ɑ̃ t ɔ l	1_espeak_en_th_hallucination	0.36	0	0	NOM	m ɛ n s ɔ l
+trachéotomie	t ʁ a k e o t o m i	10_ch_k_vs_sh	0.35	0	0	NOM	t ʁ a ʃ e o t o m i
+acanthes	a k ɑ̃ t	1_espeak_en_th_hallucination	0.34	0	0	NOM	a k a n z z
+adagio	a d a d ʒ j o	12_other_lexical_or_en	0.34	0	0	ADV,NOM	a d a ʒ j o
+anorexique	a n o ʁ ɛ k s i k	12_other_lexical_or_en	0.34	0	0	ADJ,NOM	a n o ʁ ɛ ɡ z i k
+anthropométrique	ɑ̃ t ʁ o p o m e t ʁ i k	1_espeak_en_th_hallucination	0.34	0	0	ADJ	a n s ʁ ə p ə m e j t ʁ i k
+arthritique	a ʁ t ʁ i t i k	1_espeak_en_th_hallucination	0.34	0	0	ADJ	a ʁ s ʁ i t i k
+cacatoès	k a k a t o ɛ s	5_missing_final_consonant	0.34	0	0	NOM	k a k a t ɔ ɛ
+cens	s ɑ̃ s	12_other_lexical_or_en	0.34	0	0	NOM	s ɛ n
+commentions	k o m ɑ̃ t j ɔ̃	12_other_lexical_or_en	0.34	0	0	VER	k ɔ m ɑ̃ s j ɔ̃
+cothurnes	k o t y ʁ n	1_espeak_en_th_hallucination	0.34	0	0	NOM	k ɔ s œ n z
+dissident	d i s i d ɑ̃	2_ent_truncated_noun_adj	0.34	0	0	ADJ,NOM	d i s i d
+ethnologue	ɛ t n o l ɔ ɡ	1_espeak_en_th_hallucination	0.34	0	0	NOM	ɛ s n ə l ɔ ɡ
+fast-foods	f a s t f u d	4_extra_final_s_z	0.34	0	0	NOM	f a s t f u d z
+flageolent	f l a ʒ ɔ l	3_ent_nasalized_verb	0.34	0	0	VER	f l a ʒ o l ɑ̃
+garden-party	ɡ a ʁ d ɛ n p a ʁ t i	12_other_lexical_or_en	0.34	0	0	NOM	ɡ a ʁ d ɛ n p a t i
+hollywoodien	ɔ l i w u d j ɛ̃	12_other_lexical_or_en	0.34	0	0	ADJ	ɔ l j w ɔ o d j ɛ̃
+hollywoodienne	ɔ l i w u d j ɛ n	12_other_lexical_or_en	0.34	0	0	ADJ	ɔ l j w ɔ o d j ɛ n
+hélianthes	e l j ɑ̃ t	1_espeak_en_th_hallucination	0.34	0	0	NOM	e j l i j ə n z z
+icelle	i s ɛ l	12_other_lexical_or_en	0.34	0	0	PRO:ind	a j s ɛ l
+karting	k a ʁ t i ŋ	12_other_lexical_or_en	0.34	0	0	NOM	k a t i ŋ
+logarithmes	l o ɡ a ʁ i t m	1_espeak_en_th_hallucination	0.34	0	0	NOM	l ɔ ɡ ə ʁ i s m z
+mammouths	m a m u t	1_espeak_en_th_hallucination	0.34	0	0	NOM	m a m a w s s
+miaulent	m j o l	3_ent_nasalized_verb	0.34	0	0	VER	m j o l ɑ̃
+méthylène	m e t i l ɛ n	1_espeak_en_th_hallucination	0.34	0	0	NOM	m e j s i l i n
+parallélépipèdes	p a ʁ a l e l e p i p ɛ d	12_other_lexical_or_en	0.34	0	0	NOM	p a ʁ ə l e j l e j p i p i d z
+pelvis	p ɛ l v i s	5_missing_final_consonant	0.34	0	0	NOM	p ɛ l v i
+postillonnait	p ɔ s t i j o n ɛ	12_other_lexical_or_en	0.34	0	0	VER	p o s t i l ɔ n ɛ
+postillonner	p ɔ s t i j o n e	12_other_lexical_or_en	0.34	0	0	VER	p o s t i l ɔ n e
+presbytie	p ʁ ɛ s b i s i	7_ti_t_vs_s	0.34	0	0	NOM	p ʁ ɛ s b i t i
+quetsche	k w ɛ t ʃ	11_qu_kw_vs_k	0.34	0	0	NOM	k ɛ t ʃ
+raouts	ʁ a u t	5_missing_final_consonant	0.34	0	0	NOM	ʁ a u
+relaps	ʁ ə l a p s	5_missing_final_consonant	0.34	0	0	ADJ,NOM	ʁ ə l a p
+renferment	ʁ ɑ̃ f ɛ ʁ m	3_ent_nasalized_verb	0.34	0	0	VER	ʁ ɑ̃ f ɛ ʁ m ɑ̃
+rythmaient	ʁ i t m ɛ	1_espeak_en_th_hallucination	0.34	0	0	VER	ʁ i s m e j ə n t
+rythmant	ʁ i t m ɑ̃	1_espeak_en_th_hallucination	0.34	0	0	VER	ʁ i s m ə n t
+rythmées	ʁ i t m e	1_espeak_en_th_hallucination	0.34	0	0	ADJ,VER	ʁ i s m e j z
+satisfecit	s a t i s f e s i t	12_other_lexical_or_en	0.34	0	0	NOM	s a t i s f s i
+slows	s l o	4_extra_final_s_z	0.34	0	0	NOM	s l o z
+solennités	s o l a n i t e	12_other_lexical_or_en	0.34	0	0	NOM	s o l ɛ n i t e
+susurrent	s y s y ʁ	3_ent_nasalized_verb	0.34	0	0	VER	s y z y ʁ ɑ̃
+thaumaturge	t o m a t y ʁ ʒ	1_espeak_en_th_hallucination	0.34	0	0	NOM	s ɔ m a t œ d ʒ
+triceps	t ʁ i s ɛ p s	5_missing_final_consonant	0.34	0	0	NOM	t ʁ i s ɛ p
+vivisection	v i v i s ɛ k s j ɔ̃	12_other_lexical_or_en	0.34	0	0	NOM	v i v i z ɛ k s j ɔ̃
+wagnérien	v a ɡ n e ʁ j ɛ̃	8_gn_hard	0.34	0	0	ADJ	v a ɲ e ʁ j ɛ̃
+whiskys	w i s k i	4_extra_final_s_z	0.34	0	0	NOM	w i s k i z
+émolliente	e m o l j ɑ̃ t	12_other_lexical_or_en	0.34	0	0	ADJ	e m ɔ l j ɛ̃ t
+ostéopathe	ɔ s t e o p a t	12_other_lexical_or_en	0.33	0	0	NOM	ɔ s t e j ɔ p e j z
+sympathisant	s ɛ̃ p a t i z ɑ̃	12_other_lexical_or_en	0.33	0	0	ADJ,NOM,VER	s i m p ə s i s ə n t
+authentifier	o t ɑ̃ t i f j e	1_espeak_en_th_hallucination	0.32	0	0	VER	ɔ s ɛ n t i f a j ə
+pédopsychiatre	p e d o p s i k j a t ʁ	10_ch_k_vs_sh	0.32	0	0	NOM	p e d ɔ p s i ʃ j a t ʁ
+alcootest	a l k o t ɛ s t	12_other_lexical_or_en	0.31	0	0	NOM	a l k u t i s t
+éthiopien	e t j o p j ɛ̃	1_espeak_en_th_hallucination	0.31	0	0	ADJ,NOM	i s i o p i j ə n
+menthes	m ɑ̃ t	1_espeak_en_th_hallucination	0.3	0	0	NOM	m ɛ n z z
+saoulent	s u l	3_ent_nasalized_verb	0.3	0	0	VER	s u l ɑ̃
+sit-in	s i t i n	12_other_lexical_or_en	0.3	0	0	NOM	s i i n
+squatters	s k w a t œ ʁ	12_other_lexical_or_en	0.3	0	0	NOM	s k w a t e
+overdoses	ɔ v œ ʁ d o z	12_other_lexical_or_en	0.29	0	0	NOM	o v ə d o s i z
+rings	ʁ i ŋ	4_extra_final_s_z	0.29	0	0	NOM	ʁ i ŋ z
+adonis	a d o n i s	12_other_lexical_or_en	0.28	0	0	NOM	a d o n i
+anthropologues	ɑ̃ t ʁ o p o l ɔ ɡ	1_espeak_en_th_hallucination	0.28	0	0	NOM	a n s ʁ ə p ə l ɔ ɡ z
+asociaux	a s o s j o	12_other_lexical_or_en	0.28	0	0	ADJ,NOM	a z o s j o
+cosinus	k o s i n y s	12_other_lexical_or_en	0.28	0	0	NOM	k o z i n y s
+dépriment	d e p ʁ i m	3_ent_nasalized_verb	0.28	0	0	VER	d e p ʁ i m ɑ̃
+acanthe	a k ɑ̃ t	1_espeak_en_th_hallucination	0.27	0	0	NOM	a k a n z
+adulent	a d y l	3_ent_nasalized_verb	0.27	0	0	VER	a d y l ɑ̃
+améthyste	a m e t i s t	12_other_lexical_or_en	0.27	0	0	ADJ,NOM	a m e j s i s t
+anthropophages	ɑ̃ t ʁ o p o f a ʒ	1_espeak_en_th_hallucination	0.27	0	0	ADJ,NOM	a n s ʁ ə p ə f i d ʒ i z
+best-sellers	b ɛ s t s e l œ ʁ	12_other_lexical_or_en	0.27	0	0	NOM	b ɛ s t s ɛ l e
+blanc-seing	b l ɑ̃ s ɛ̃	12_other_lexical_or_en	0.27	0	0	NOM	b l ɑ̃ s ɛ i ŋ
+caracolent	k a ʁ a k ɔ l	3_ent_nasalized_verb	0.27	0	0	VER	k a ʁ a k ɔ l ɑ̃
+congratulent	k ɔ̃ ɡ ʁ a t y l	3_ent_nasalized_verb	0.27	0	0	VER	k ɔ̃ ɡ ʁ a t y l ɑ̃
+cover-girls	k ɔ v œ ʁ ɡ œ ʁ l	12_other_lexical_or_en	0.27	0	0	NOM	k o v e ɡ œ l z
+desiderata	d e z i d e ʁ a t a	12_other_lexical_or_en	0.27	0	0	NOM	d ə z i d ʁ a t a
+enthousiasmaient	ɑ̃ t u z j a s m ɛ	12_other_lexical_or_en	0.27	0	0	VER	ɛ n s a w z i a z m e j ə n t
+eye-liner	a j l a j n œ ʁ	9_er_r_final	0.27	0	0	NOM	ɛ j l a j n ə
+foulent	f u l	3_ent_nasalized_verb	0.27	0	0	VER	f u l ɑ̃
+globe-trotter	ɡ l ɔ b t ʁ ɔ t œ ʁ	9_er_r_final	0.27	0	0	NOM	ɡ l ɔ b t ʁ ɔ t e
+grandiloquents	ɡ ʁ ɑ̃ d i l o k ɑ̃	12_other_lexical_or_en	0.27	0	0	ADJ	ɡ ʁ ɑ̃ d i l o k
+khalife	k a l i f	12_other_lexical_or_en	0.27	0	0	NOM	k a l a j f
+khmer	k m ɛ ʁ	9_er_r_final	0.27	0	0	ADJ	k m e
+léthargiques	l e t a ʁ ʒ i k	1_espeak_en_th_hallucination	0.27	0	0	ADJ	l e j s a d ʒ i k s
+maghrébin	m a ɡ ʁ e b ɛ̃	12_other_lexical_or_en	0.27	0	0	ADJ,NOM	m a ɡ ʁ e j b i n
+manipulent	m a n i p y l	3_ent_nasalized_verb	0.27	0	0	VER	m a n i p y l ɑ̃
+mérinos	m e ʁ i n o s	5_missing_final_consonant	0.27	0	0	NOM	m e ʁ i n o
+oblongs	o b l ɔ̃	6_extra_final_consonant	0.27	0	0	ADJ	ɔ b l ɔ̃ ɡ
+octosyllabes	ɔ k t o s i l a b	12_other_lexical_or_en	0.27	0	0	NOM	ɔ k t o z i l a b
+ottoman	o t o m ɑ̃	12_other_lexical_or_en	0.27	0	0	ADJ,NOM	ɔ t o m a n
+palmipèdes	p a l m i p ɛ d	12_other_lexical_or_en	0.27	0	0	ADJ,NOM	p a m i p i d z
+philanthropique	f i l ɑ̃ t ʁ o p i k	1_espeak_en_th_hallucination	0.27	0	0	ADJ	f i l a n s ʁ ə p i k
+philanthropiques	f i l ɑ̃ t ʁ o p i k	1_espeak_en_th_hallucination	0.27	0	0	ADJ	f i l a n s ʁ ə p i k s
+plaignirent	p l ɛ ɲ i ʁ	12_other_lexical_or_en	0.27	0	0	VER	p l ɛ ɲ ʁ
+quakers	k w ɛ k œ ʁ	4_extra_final_s_z	0.27	0	0	NOM	k w ɛ k œ ʁ z
+saoulaient	s u l ɛ	12_other_lexical_or_en	0.27	0	0	VER	s a u l ɛ
+shakespearien	ʃ ɛ k s p i ʁ j ɛ̃	12_other_lexical_or_en	0.27	0	0	ADJ,NOM	ʃ e j k s p i j ə ʁ i j ə n
+shootait	ʃ u t ɛ	12_other_lexical_or_en	0.27	0	0	VER	ʃ u t e j t
+shoots	ʃ u t	4_extra_final_s_z	0.27	0	0	NOM	ʃ u t s
+speakerines	s p i k ʁ i n	4_extra_final_s_z	0.27	0	0	NOM	s p i k ʁ i n z
+séquoias	s e k o j a	11_qu_kw_vs_k	0.27	0	0	NOM	s e k w a a
+vivisections	v i v i s ɛ k s j ɔ̃	12_other_lexical_or_en	0.27	0	0	NOM	v i v i z ɛ k s j ɔ̃
+walkyrie	v a l k i ʁ i	12_other_lexical_or_en	0.27	0	0	NOM	w ɔ k i ʁ i
+winchester	w i n t ʃ ɛ s t ɛ ʁ	9_er_r_final	0.27	0	0	NOM	w i n t ʃ ɛ s t ə
+éléphantiasis	e l e f ɑ̃ t j a z i s	5_missing_final_consonant	0.27	0	0	NOM	e l e f ɑ̃ t j a z i
+éthiopienne	e t j o p j ɛ n	1_espeak_en_th_hallucination	0.27	0	0	ADJ	i s i o p i j ə n
+acquiescent	a k j ɛ s	3_ent_nasalized_verb	0.26	0	0	VER	a k j ɛ s ɑ̃
+détergents	d e t ɛ ʁ ʒ ɑ̃	5_missing_final_consonant	0.26	0	0	ADJ,NOM	d e t ɛ ʁ ʒ
+establishment	ɛ s t a b l i ʃ m ɛ n t	5_missing_final_consonant	0.26	0	0	NOM	ɛ s t a b l i ʃ m
+ranchs	ʁ ɑ̃ t ʃ	12_other_lexical_or_en	0.26	0	0	NOM	ʁ a n t ʃ z
+scotchée	s k ɔ t ʃ e	12_other_lexical_or_en	0.26	0	0	VER	s k ə t ʃ e j
+topless	t o p l ɛ s	12_other_lexical_or_en	0.26	0	0	ADJ,NOM	t ɔ p l ə s
+copulent	k o p y l	3_ent_nasalized_verb	0.25	0	0	VER	k o p y l ɑ̃
+kidnappings	k i d n a p i ŋ	4_extra_final_s_z	0.25	0	0	NOM	k i d n a p i ŋ z
+antitrust	ɑ̃ t i t ʁ œ s t	12_other_lexical_or_en	0.24	0	0	ADJ	a n t i t ʁ œ s t
+briefings	b ʁ i f i ŋ	4_extra_final_s_z	0.24	0	0	NOM	b ʁ i f i ŋ z
+chiche-kebab	ʃ i ʃ k e b a b	12_other_lexical_or_en	0.24	0	0	NOM	ʃ i ʃ k ə b a b
+catharsis	k a t a ʁ s i s	12_other_lexical_or_en	0.23	0	0	NOM	k a s a s i s
+story-board	s t o ʁ i b ɔ ʁ d	12_other_lexical_or_en	0.23	0	0	NOM	s t ɔ ʁ i b ɔ d
+water-polo	w a t ɛ ʁ p o l o	12_other_lexical_or_en	0.23	0	0	NOM	w ɔ t ə p o l o
+gazpacho	ɡ a s p a t ʃ o	12_other_lexical_or_en	0.22	0	0	NOM	ɡ a z p a ʃ o
+liftings	l i f t i ŋ	4_extra_final_s_z	0.22	0	0	NOM	l i f t i ŋ z
+parpaing	p a ʁ p ɛ̃	6_extra_final_consonant	0.22	0	0	NOM	p a ʁ p ɛ̃ ɡ
+plannings	p l a n i ŋ	4_extra_final_s_z	0.22	0	0	NOM	p l a n i ŋ z
+shootes	ʃ u t	4_extra_final_s_z	0.22	0	0	VER	ʃ u t s
+versons	v ɛ ʁ s ɔ̃	4_extra_final_s_z	0.22	0	0	VER	v ɛ ʁ s ɔ̃ z
+algorithmes	a l ɡ o ʁ i t m	1_espeak_en_th_hallucination	0.21	0	0	NOM	a l ɡ ə ʁ i s m z
+authentifié	o t ɑ̃ t i f j e	1_espeak_en_th_hallucination	0.21	0	0	VER	ɔ s ɛ n t i f i e j
+bisexuelle	b i s ɛ k s y ɛ l	12_other_lexical_or_en	0.21	0	0	ADJ	b i z ɛ k s y ɛ l
+cosigné	k o s i ɲ e	12_other_lexical_or_en	0.21	0	0	VER	k o z i ɲ e
+non-intervention	n ɔ n ɛ̃ t ɛ ʁ v ɑ̃ s j ɔ̃	12_other_lexical_or_en	0.21	0	0	NOM	n ɔ̃ ɛ̃ t ɛ ʁ v ɑ̃ s j ɔ̃
+thêta	t ɛ t a	1_espeak_en_th_hallucination	0.21	0	0	NOM	s ɛ ʁ t ə
+authentifie	o t ɑ̃ t i f i	1_espeak_en_th_hallucination	0.2	0	0	VER	ɔ s ɛ n t i f i
+ball-trap	b a l t ʁ a p	12_other_lexical_or_en	0.2	0	0	NOM	b ɔ l t ʁ a p
+blaguant	b l a ɡ ɑ̃	12_other_lexical_or_en	0.2	0	0	VER	b l a ɡ w a n
+bricolent	b ʁ i k ɔ l	3_ent_nasalized_verb	0.2	0	0	VER	b ʁ i k o l ɑ̃
+casoars	k a z o a ʁ	12_other_lexical_or_en	0.2	0	0	NOM	k a s ɔ z
+chuchotions	ʃ y ʃ o t j ɔ̃	12_other_lexical_or_en	0.2	0	0	VER	ʃ y ʃ o s j ɔ̃
+cover-girl	k ɔ v œ ʁ ɡ œ ʁ l	12_other_lexical_or_en	0.2	0	0	NOM	k o v e ɡ œ l
+craignît	k ʁ ɛ ɲ i	5_missing_final_consonant	0.2	0	0	VER	k ʁ ɛ ɲ
+dichotomie	d i k o t o m i	10_ch_k_vs_sh	0.2	0	0	NOM	d i ʃ o t o m i
+doigtier	d w a t j e	12_other_lexical_or_en	0.2	0	0	NOM	d w a ɡ t j e
+draguant	d ʁ a ɡ ɑ̃	12_other_lexical_or_en	0.2	0	0	VER	d ʁ a ɡ w a
+dribbler	d ʁ i b l e	12_other_lexical_or_en	0.2	0	0	VER	d ʁ i b l ə
+désolidarisait	d e s o l i d a ʁ i z ɛ	12_other_lexical_or_en	0.2	0	0	VER	d e z o l i d a ʁ i z ɛ
+enthousiasmant	ɑ̃ t u z j a s m ɑ̃	12_other_lexical_or_en	0.2	0	0	ADJ,VER	ɛ n s a w z i a z m a n t
+ethnies	ɛ t n i	1_espeak_en_th_hallucination	0.2	0	0	NOM	ɛ t n i z
+ethnologique	ɛ t n o l o ʒ i k	1_espeak_en_th_hallucination	0.2	0	0	ADJ	ɛ s n o l ə d ʒ i k
+fayoter	f a j o t e	12_other_lexical_or_en	0.2	0	0	VER	f ɛ j o t e
+formulent	f ɔ ʁ m y l	3_ent_nasalized_verb	0.2	0	0	VER	f ɔ ʁ m y l ɑ̃
+gondolent	ɡ ɔ̃ d ɔ l	3_ent_nasalized_verb	0.2	0	0	VER	ɡ ɔ̃ d o l ɑ̃
+greens	ɡ ʁ i n	4_extra_final_s_z	0.2	0	0	NOM	ɡ ʁ i n z
+icelles	i s ɛ l	12_other_lexical_or_en	0.2	0	0	PRO:ind	a j s ɛ l
+imbus	ɛ̃ b y	4_extra_final_s_z	0.2	0	0	ADJ	ɛ̃ b y s
+introït	ɛ̃ t ʁ o i t	5_missing_final_consonant	0.2	0	0	NOM	ɛ̃ t ʁ ɔ i
+invitions	ɛ̃ v i t j ɔ̃	12_other_lexical_or_en	0.2	0	0	VER	ɛ̃ v i s j ɔ̃
+magnums	m a ɡ n ɔ m	8_gn_hard	0.2	0	0	NOM	m a ɲ ɔ m
+matheux	m a t ø	1_espeak_en_th_hallucination	0.2	0	0	NOM	m a s j u
+maïzena	m a i z e n a	12_other_lexical_or_en	0.2	0	0	NOM	m a i z n a
+mezzo-soprano	m ɛ d z o s o p ʁ a n o	12_other_lexical_or_en	0.2	0	0	NOM	m ɛ z z o s ɔ p ʁ a n o
+mieux-être	m j ø z ɛ t ʁ	12_other_lexical_or_en	0.2	0	0	NOM	m j ø ɛ t ʁ
+muezzins	m y ɛ d z i n	12_other_lexical_or_en	0.2	0	0	NOM	m y ɛ z z ɛ̃
+non-initiés	n ɔ n i n i s j e	12_other_lexical_or_en	0.2	0	0	ADJ,NOM	n ɔ̃ i n i s j e
+outsiders	a w t s a j d œ ʁ	12_other_lexical_or_en	0.2	0	0	NOM	a w t s a j d ə z
+parallélépipède	p a ʁ a l e l e p i p ɛ d	12_other_lexical_or_en	0.2	0	0	NOM	p a ʁ ə l e j l e j p i p i d
+plaignis	p l ɛ ɲ i	5_missing_final_consonant	0.2	0	0	VER	p l ɛ ɲ
+plaignît	p l ɛ ɲ i	5_missing_final_consonant	0.2	0	0	VER	p l ɛ ɲ
+projetions	p ʁ o ʒ ə t j ɔ̃	12_other_lexical_or_en	0.2	0	0	VER	p ʁ o ʒ ə s j ɔ̃
+propitiatoires	p ʁ o p i s j a t w a ʁ	12_other_lexical_or_en	0.2	0	0	ADJ	p ʁ o p i t j a t w a ʁ
+quartet	k w a ʁ t ɛ	11_qu_kw_vs_k	0.2	0	0	NOM	k a ʁ t ɛ
+rocking-chairs	ʁ ɔ k i ŋ t ʃ ɛ ʁ	12_other_lexical_or_en	0.2	0	0	NOM	ʁ ɔ k i ŋ ʃ ɛ ʁ
+régulent	ʁ e ɡ y l	3_ent_nasalized_verb	0.2	0	0	VER	ʁ e ɡ y l ɑ̃
+scotches	s k ɔ t ʃ	4_extra_final_s_z	0.2	0	0	VER	s k ɔ t ʃ z
+scotchés	s k ɔ t ʃ e	12_other_lexical_or_en	0.2	0	0	VER	s k ə t ʃ e j z
+script-girl	s k ʁ i p t ɡ œ ʁ l	12_other_lexical_or_en	0.2	0	0	NOM	s k ʁ i p t ɡ œ l
+setters	s e t ɛ ʁ	12_other_lexical_or_en	0.2	0	0	NOM	s ɛ t e
+sex-shops	s ɛ k s ʃ ɔ p	4_extra_final_s_z	0.2	0	0	NOM	s ɛ k s ʃ ɔ p s
+shootent	ʃ u t	6_extra_final_consonant	0.2	0	0	VER	ʃ u t ə n t
+speedé	s p i d e	6_extra_final_consonant	0.2	0	0	ADJ,VER	s p i d e j
+spencer	s p ɛ n s ɛ ʁ	9_er_r_final	0.2	0	0	NOM	s p ɑ̃ s e
+spleens	s p l i n	4_extra_final_s_z	0.2	0	0	NOM	s p l i n z
+sprinte	s p ʁ i n t	12_other_lexical_or_en	0.2	0	0	VER	s p ʁ ɛ̃ t
+succinctes	s y k s ɛ̃ t	12_other_lexical_or_en	0.2	0	0	ADJ	s u t ʃ i n k t
+succions	s y s j ɔ̃	12_other_lexical_or_en	0.2	0	0	NOM	s u t ʃ j ɔ̃
+sweat-shirt	s w i t ʃ œ ʁ t	12_other_lexical_or_en	0.2	0	0	NOM	s w ɛ t ʃ œ t
+teen-agers	t i n ɛ d ʒ œ ʁ	12_other_lexical_or_en	0.2	0	0	NOM	t i n a ʒ e
+tweeds	t w i d	4_extra_final_s_z	0.2	0	0	NOM	t w i d z
+vamps	v ɑ̃ p	5_missing_final_consonant	0.2	0	0	NOM	v ɑ̃
+vikings	v i k i ŋ	12_other_lexical_or_en	0.2	0	0	ADJ,NOM	v a j k i ŋ z
+zigzagua	z i ɡ z a ɡ a	12_other_lexical_or_en	0.2	0	0	VER	z i ɡ z a ɡ w a
+zébus	z e b y	4_extra_final_s_z	0.2	0	0	NOM	z e b y s
+élisabéthaine	e l i z a b e t ɛ n	12_other_lexical_or_en	0.2	0	0	ADJ	i l i s a b e j t a j n
+équarri	e k a ʁ i	11_qu_kw_vs_k	0.2	0	0	ADJ,VER	e k w a ʁ i
+cathartique	k a t a ʁ t i k	1_espeak_en_th_hallucination	0.19	0	0	ADJ	k a s a t i k
+postulent	p ɔ s t y l	3_ent_nasalized_verb	0.19	0	0	VER	p ɔ s t y l ɑ̃
+schtroumpf	ʃ t ʁ u m f	10_ch_k_vs_sh	0.19	0	0	NOM	ɛ s s e t ʁ u m p f
+shootés	ʃ u t e	6_extra_final_consonant	0.19	0	0	VER	ʃ u t e j z
+aquavit	a k w a v i t	5_missing_final_consonant	0.18	0	0	NOM	a k w a v i
+surbooké	s y ʁ b u k e	12_other_lexical_or_en	0.18	0	0	ADJ	s œ b u k e j
+chamboulent	ʃ ɑ̃ b u l	3_ent_nasalized_verb	0.17	0	0	VER	ʃ ɑ̃ b u l ɑ̃
+peroxyde	p e ʁ ɔ k s i d	12_other_lexical_or_en	0.17	0	0	NOM	p ə ʁ o k s i d
+scoops	s k u p	4_extra_final_s_z	0.17	0	0	NOM	s k u p s
+scotcher	s k ɔ t ʃ e	9_er_r_final	0.17	0	0	VER	s k ɔ t ʃ ʁ
+anorexiques	a n o ʁ ɛ k s i k	12_other_lexical_or_en	0.16	0	0	ADJ,NOM	a n o ʁ ɛ ɡ z i k
+anthropologique	ɑ̃ t ʁ o p o l o ʒ i k	1_espeak_en_th_hallucination	0.16	0	0	ADJ	a n s ʁ ə p ɔ l ə d ʒ i k
+pouding	p u d i ŋ	12_other_lexical_or_en	0.16	0	0	NOM	p a w d i ŋ
+homéopathe	o m e o p a t	1_espeak_en_th_hallucination	0.15	0	0	ADJ,NOM	ɔ m e j ɔ p e j z
+ichtyologie	i k t j o l o ʒ i	10_ch_k_vs_sh	0.15	0	0	NOM	i ʃ t j o l o ʒ i
+jurys	ʒ y ʁ i	12_other_lexical_or_en	0.15	0	0	NOM	d ʒ œ ʁ i z
+lécithine	l e s i t i n	12_other_lexical_or_en	0.15	0	0	NOM	l e j s i s a j n
+polygame	p o l i ɡ a m	12_other_lexical_or_en	0.15	0	0	ADJ	p ɔ l i ɡ e j m
+scotchs	s k ɔ t ʃ	4_extra_final_s_z	0.15	0	0	NOM	s k ɔ t ʃ z
+spéculent	s p e k y l	3_ent_nasalized_verb	0.15	0	0	VER	s p e k y l ɑ̃
+anthropologiques	ɑ̃ t ʁ o p o l o ʒ i k	1_espeak_en_th_hallucination	0.14	0	0	ADJ	a n s ʁ ə p ɔ l ə d ʒ i k s
+anthropoïdes	ɑ̃ t ʁ o p o i d	1_espeak_en_th_hallucination	0.14	0	0	ADJ,NOM	a n s ʁ ə p ə ʁ i d z
+apothicaires	a p o t i k ɛ ʁ	1_espeak_en_th_hallucination	0.14	0	0	NOM	a p ɔ s i k ɛ ʁ z
+arthroses	a ʁ t ʁ o z	12_other_lexical_or_en	0.14	0	0	NOM	a s ʁ o z z
+asexué	a s ɛ k s y e	12_other_lexical_or_en	0.14	0	0	ADJ	a z ɛ k s y e
+asexuées	a s ɛ k s y e	12_other_lexical_or_en	0.14	0	0	ADJ	a z ɛ k s y e
+asexués	a s ɛ k s y e	12_other_lexical_or_en	0.14	0	0	ADJ	a z ɛ k s y e
+attife	a t i f	12_other_lexical_or_en	0.14	0	0	VER	a t a j f
+ayatollahs	a j a t o l a	12_other_lexical_or_en	0.14	0	0	NOM	ɛ j a t ɔ l a
+bienheureuses	b j ɛ̃ n ø ʁ ø z	12_other_lexical_or_en	0.14	0	0	ADJ	b j ɛ̃ ø ʁ ø z
+blagua	b l a ɡ a	12_other_lexical_or_en	0.14	0	0	VER	b l a ɡ w a
+caravaning	k a ʁ a v a n i ŋ	12_other_lexical_or_en	0.14	0	0	NOM	k a ʁ a v e j n i ŋ
+chiromancienne	k i ʁ o m ɑ̃ s j ɛ n	10_ch_k_vs_sh	0.14	0	0	NOM	ʃ i ʁ o m ɑ̃ s j ɛ n
+cinghalais	s ɛ̃ ɡ a l ɛ	12_other_lexical_or_en	0.14	0	0	ADJ	s i n ɡ a l ɛ
+cirrus	s i ʁ y s	5_missing_final_consonant	0.14	0	0	NOM	s i ʁ y
+coagulent	k o a ɡ y l	3_ent_nasalized_verb	0.14	0	0	VER	k ɔ a ɡ y l ɑ̃
+contraignît	k ɔ̃ t ʁ ɛ ɲ i	5_missing_final_consonant	0.14	0	0	VER	k ɔ̃ t ʁ ɛ ɲ
+corners	k ɔ ʁ n ɛ ʁ	12_other_lexical_or_en	0.14	0	0	NOM	k ɔ ʁ n e
+courbatus	k u ʁ b a t y	4_extra_final_s_z	0.14	0	0	ADJ	k u ʁ b a t y s
+crawlant	k ʁ o l ɑ̃	12_other_lexical_or_en	0.14	0	0	VER	k ʁ ɔ l ə n t
+cumulo-nimbus	k y m y l o n ɛ̃ b y s	12_other_lexical_or_en	0.14	0	0	NOM	k y m y l o n ɛ̃ b y
+curling	k œ ʁ l i ŋ	12_other_lexical_or_en	0.14	0	0	NOM	k œ l i ŋ
+decrescendo	d ɛ k ʁ e ʃ ɛ n d o	12_other_lexical_or_en	0.14	0	0	ADV,NOM	d ə k ʁ ɛ s ɑ̃ d o
+diaconesse	d j a k o n ɛ s	12_other_lexical_or_en	0.14	0	0	NOM	d j a k o n s
+dragua	d ʁ a ɡ a	12_other_lexical_or_en	0.14	0	0	VER	d ʁ a ɡ w a
+déciment	d e s i m	3_ent_nasalized_verb	0.14	0	0	VER	d e s i m ɑ̃
+défoulent	d e f u l	3_ent_nasalized_verb	0.14	0	0	VER	d e f u l ɑ̃
+désillusionné	d e z i l y z j o n e	12_other_lexical_or_en	0.14	0	0	VER	d e z i j y z j ɔ n e
+désolidariserai	d e s o l i d a ʁ i z ə ʁ e	12_other_lexical_or_en	0.14	0	0	VER	d e z o l i d a ʁ i z ʁ e
+dévient	d e v i	12_other_lexical_or_en	0.14	0	0	VER	d e v j ɛ̃
+embrument	ɑ̃ b ʁ y m	3_ent_nasalized_verb	0.14	0	0	VER	ɑ̃ b ʁ y m ɑ̃
+eschatologie	ɛ s k a t o l o ʒ i	10_ch_k_vs_sh	0.14	0	0	NOM	ɛ ʃ a t o l o ʒ i
+ethnologues	ɛ t n o l ɔ ɡ	1_espeak_en_th_hallucination	0.14	0	0	NOM	ɛ s n ə l ɔ ɡ z
+fayotais	f a j o t ɛ	12_other_lexical_or_en	0.14	0	0	VER	f ɛ j o t ɛ
+fignolent	f i ɲ ɔ l	3_ent_nasalized_verb	0.14	0	0	VER	f i ɲ o l ɑ̃
+flemmarder	f l ɛ m a ʁ d e	12_other_lexical_or_en	0.14	0	0	VER	f l ɑ̃ m a ʁ d e
+flemmards	f l ɛ m a ʁ	12_other_lexical_or_en	0.14	0	0	ADJ,NOM	f l ɑ̃ m a ʁ
+globe-trotters	ɡ l ɔ b t ʁ ɔ t œ ʁ	12_other_lexical_or_en	0.14	0	0	NOM	ɡ l ɔ b t ʁ ɔ t e
+goths	ɡ o	12_other_lexical_or_en	0.14	0	0	NOM	ɡ ɔ s s
+grignotions	ɡ ʁ i ɲ o t j ɔ̃	12_other_lexical_or_en	0.14	0	0	VER	ɡ ʁ i ɲ o s j ɔ̃
+holdings	ɔ l d i ŋ	12_other_lexical_or_en	0.14	0	0	NOM	o l d i ŋ z
+idiosyncrasies	i d j o s ɛ̃ k ʁ a z i	12_other_lexical_or_en	0.14	0	0	NOM	i d j o z ɛ̃ k ʁ a z i
+insipidité	ɛ̃ s i p i d i t e	12_other_lexical_or_en	0.14	0	0	NOM	i n s i p i d i t e j
+lapis	l a p i s	5_missing_final_consonant	0.14	0	0	NOM	l a p i
+litho	l i t o	1_espeak_en_th_hallucination	0.14	0	0	NOM	l i s o
+loader	l o d œ ʁ	9_er_r_final	0.14	0	0	NOM	l o d ə
+loopings	l u p i ŋ	4_extra_final_s_z	0.14	0	0	NOM	l u p i ŋ z
+lychee	l i t ʃ i	12_other_lexical_or_en	0.14	0	0	NOM	l a j t ʃ i
+lychees	l i t ʃ i	4_extra_final_s_z	0.14	0	0	NOM	l i t ʃ i z
+maculent	m a k y l	3_ent_nasalized_verb	0.14	0	0	VER	m a k y l ɑ̃
+maghrébine	m a ɡ ʁ e b i n	12_other_lexical_or_en	0.14	0	0	ADJ,NOM	m a ɡ ʁ e j b a j n
+microsillon	m i k ʁ o s i j ɔ̃	12_other_lexical_or_en	0.14	0	0	NOM	m i k ʁ o z i j ɔ̃
+microsillons	m i k ʁ o s i j ɔ̃	12_other_lexical_or_en	0.14	0	0	NOM	m i k ʁ o z i j ɔ̃
+moulent	m u l	3_ent_nasalized_verb	0.14	0	0	VER	m u l ɑ̃
+mégalithe	m e ɡ a l i t	1_espeak_en_th_hallucination	0.14	0	0	NOM	m e j ɡ a l a j z
+non-initié	n ɔ n i n i s j e	12_other_lexical_or_en	0.14	0	0	ADJ,NOM	n ɔ̃ i n i s j e
+névropathe	n e v ʁ o p a t	1_espeak_en_th_hallucination	0.14	0	0	NOM	n e j v ʁ ɔ p e j z
+ostrogoth	ɔ s t ʁ o ɡ o	12_other_lexical_or_en	0.14	0	0	NOM	ɔ s t ʁ ə ɡ ɔ s
+ottomans	o t o m ɑ̃	12_other_lexical_or_en	0.14	0	0	ADJ	ɔ t o m a n
+oueds	w ɛ d	4_extra_final_s_z	0.14	0	0	NOM	w ɛ d z
+oxfords	ɔ k s f ɔ ʁ d	5_missing_final_consonant	0.14	0	0	NOM	ɔ k s f ɔ ʁ
+palmipède	p a l m i p ɛ d	12_other_lexical_or_en	0.14	0	0	NOM	p a m i p i d
+philanthropes	f i l ɑ̃ t ʁ ɔ p	1_espeak_en_th_hallucination	0.14	0	0	NOM	f i l a n s ʁ o p s
+play-boys	p l ɛ b ɔ j	4_extra_final_s_z	0.14	0	0	NOM	p l ɛ b ɔ j z
+pokers	p o k ɛ ʁ	12_other_lexical_or_en	0.14	0	0	NOM	p o k ə z
+polyvalents	p o l i v a l ɑ̃	12_other_lexical_or_en	0.14	0	0	ADJ,NOM	p o l i v a l
+postillonna	p ɔ s t i j o n a	12_other_lexical_or_en	0.14	0	0	VER	p o s t i l ɔ n a
+praesidium	p ʁ e z i d j ɔ m	12_other_lexical_or_en	0.14	0	0	NOM	p ʁ a ɛ z i d j ɔ m
+programment	p ʁ o ɡ ʁ a m	3_ent_nasalized_verb	0.14	0	0	VER	p ʁ ɔ ɡ ʁ a m ɑ̃
+préludent	p ʁ e l y d	3_ent_nasalized_verb	0.14	0	0	VER	p ʁ e l y d ɑ̃
+prénomment	p ʁ e n ɔ m	3_ent_nasalized_verb	0.14	0	0	VER	p ʁ e n ɔ m ɑ̃
+psoriasis	p s o ʁ j a z i s	12_other_lexical_or_en	0.14	0	0	NOM	p s o ʁ j a z i
+puddings	p u d i ŋ	4_extra_final_s_z	0.14	0	0	NOM	p u d i ŋ z
+quarto	k w a ʁ t o	11_qu_kw_vs_k	0.14	0	0	ADV	k a ʁ t o
+racolent	ʁ a k ɔ l	3_ent_nasalized_verb	0.14	0	0	VER	ʁ a k o l ɑ̃
+rissolent	ʁ i s ɔ l	3_ent_nasalized_verb	0.14	0	0	VER	ʁ i s o l ɑ̃
+saoulais	s u l ɛ	12_other_lexical_or_en	0.14	0	0	VER	s a u l ɛ
+shakespearienne	ʃ ɛ k s p i ʁ j ɛ n	12_other_lexical_or_en	0.14	0	0	ADJ,NOM	ʃ e j k s p i j ə ʁ i j ə n
+shootais	ʃ u t ɛ	12_other_lexical_or_en	0.14	0	0	VER	ʃ u t a j z
+shootant	ʃ u t ɑ̃	12_other_lexical_or_en	0.14	0	0	VER	ʃ u t ə n t
+simulent	s i m y l	3_ent_nasalized_verb	0.14	0	0	VER	s i m y l ɑ̃
+somment	s ɔ m	3_ent_nasalized_verb	0.14	0	0	VER	s ɔ m ɑ̃
+sprinters	s p ʁ i n t œ ʁ	12_other_lexical_or_en	0.14	0	0	NOM	s p ʁ i n t ə z
+spéculoos	s p e k y l o s	12_other_lexical_or_en	0.14	0	0	NOM	s p e j k j u l u z
+stipulent	s t i p y l	3_ent_nasalized_verb	0.14	0	0	VER	s t i p y l ɑ̃
+strip-teaseurs	s t ʁ i p t i z œ ʁ	12_other_lexical_or_en	0.14	0	0	NOM	s t ʁ i p t i s œ z
+stéthoscopes	s t e t o s k ɔ p	12_other_lexical_or_en	0.14	0	0	NOM	s t e j s ə s k o p s
+succincte	s y k s ɛ̃ t	12_other_lexical_or_en	0.14	0	0	ADJ	s u t ʃ i n k t
+survécus	s y ʁ v e k y	4_extra_final_s_z	0.14	0	0	VER	s y ʁ v e k y s
+swings	s w i ŋ	4_extra_final_s_z	0.14	0	0	NOM	s w i ŋ z
+sylvaner	s i l v a n ɛ ʁ	9_er_r_final	0.14	0	0	NOM	s i l v a n e
+sympathisons	s ɛ̃ p a t i z ɔ̃	12_other_lexical_or_en	0.14	0	0	VER	s i m p ə s i s ə n z
+thaumaturges	t o m a t y ʁ ʒ	1_espeak_en_th_hallucination	0.14	0	0	NOM	s ɔ m a t œ d ʒ z
+transepts	t ʁ ɑ̃ s ɛ p t	12_other_lexical_or_en	0.14	0	0	NOM	t ʁ ɑ̃ s ɛ t
+twin-set	t w i n s ɛ t	12_other_lexical_or_en	0.14	0	0	NOM	t w ɛ̃ s ɛ t
+télémarketing	t e l e m a ʁ k ə t i ŋ	12_other_lexical_or_en	0.14	0	0	NOM	t e j l e j m a ʁ k e t i ŋ
+ventripotents	v ɑ̃ t ʁ i p o t ɑ̃	12_other_lexical_or_en	0.14	0	0	ADJ	v ɑ̃ t ʁ i p o t
+véhiculent	v e i k y l	3_ent_nasalized_verb	0.14	0	0	VER	v e i k y l ɑ̃
+éjaculent	e ʒ a k y l	3_ent_nasalized_verb	0.14	0	0	VER	e ʒ a k y l ɑ̃
+épaulent	e p o l	3_ent_nasalized_verb	0.14	0	0	VER	e p o l ɑ̃
+équarrir	e k a ʁ i ʁ	11_qu_kw_vs_k	0.14	0	0	VER	e k w a ʁ i ʁ
+équarris	e k a ʁ i	11_qu_kw_vs_k	0.14	0	0	ADJ,VER	e k w a ʁ i
+équarrissage	e k a ʁ i s a ʒ	11_qu_kw_vs_k	0.14	0	0	NOM	e k w a ʁ i s a ʒ
+équarrissait	e k a ʁ i s ɛ	11_qu_kw_vs_k	0.14	0	0	VER	e k w a ʁ i s ɛ
+algorithmique	a l ɡ o ʁ i t m i k	1_espeak_en_th_hallucination	0.13	0	0	ADJ	a l ɡ ə ʁ i s m i k
+capitulent	k a p i t y l	3_ent_nasalized_verb	0.13	0	0	VER	k a p i t y l ɑ̃
+melting-pot	m ɛ l t i ŋ p ɔ t	12_other_lexical_or_en	0.13	0	0	NOM	m ɛ l t i ŋ p o
+quark	k w a ʁ k	12_other_lexical_or_en	0.13	0	0	NOM	k w a k
+beatniks	b i t n i k	4_extra_final_s_z	0.12	0	0	ADJ,NOM	b i t n i k s
+contactions	k ɔ̃ t a k t j ɔ̃	12_other_lexical_or_en	0.11	0	0	VER	k ɔ̃ t a k s j ɔ̃
+peseta	p e z e t a	12_other_lexical_or_en	0.11	0	0	NOM	p ə z t a
+psychosomatiques	p s i k o s o m a t i k	12_other_lexical_or_en	0.11	0	0	ADJ	p s i k o z o m a t i k
+quadriceps	k w a d ʁ i s ɛ p s	5_missing_final_consonant	0.11	0	0	NOM	k w a d ʁ i s ɛ p
+strip-teaseur	s t ʁ i p t i z œ ʁ	12_other_lexical_or_en	0.11	0	0	NOM	s t ʁ i p t i s œ
+abstinent	a p s t i n ɑ̃	2_ent_truncated_noun_adj	0.1	0	0	ADJ	a p s t i n
+anacoluthe	a n a k o l y t	1_espeak_en_th_hallucination	0.1	0	0	NOM	a n a k ɔ l u z
+authentifiée	o t ɑ̃ t i f j e	1_espeak_en_th_hallucination	0.1	0	0	VER	ɔ s ɛ n t i f i e j
+cosigner	k o s i ɲ e	12_other_lexical_or_en	0.1	0	0	VER	k o z i ɲ e
+dessaoulée	d e s u l e	12_other_lexical_or_en	0.1	0	0	VER	d ɛ s a u l e
+ethnographe	ɛ t n o ɡ ʁ a f	1_espeak_en_th_hallucination	0.1	0	0	NOM	ɛ s n ə ɡ ʁ a f
+flemmardais	f l ɛ m a ʁ d ɛ	12_other_lexical_or_en	0.1	0	0	VER	f l ɑ̃ m a ʁ d ɛ
+hooligan	u l i ɡ a n	12_other_lexical_or_en	0.1	0	0	NOM	ɔ o l i ɡ ɑ̃
+jokers	ʒ o k ɛ ʁ	12_other_lexical_or_en	0.1	0	0	NOM	d ʒ o k ə z
+magyar	m a ɡ j a ʁ	12_other_lexical_or_en	0.1	0	0	ADJ	m a ʒ j a ʁ
+non-assistance	n ɔ n a s i s t ɑ̃ s	12_other_lexical_or_en	0.1	0	0	NOM	n ɔ̃ a s i s t ɑ̃ s
+paonne	p a n	12_other_lexical_or_en	0.1	0	0	NOM	p a ɔ n
+pressings	p ʁ e s i ŋ	12_other_lexical_or_en	0.1	0	0	NOM	p ʁ ɛ s i ŋ z
+psychosociologue	p s i k o s ɔ s j ɔ l ɔ ɡ	12_other_lexical_or_en	0.1	0	0	NOM	p s i k o z o s j o l o ɡ
+shoppings	ʃ ɔ p i ŋ	4_extra_final_s_z	0.1	0	0	NOM	ʃ ɔ p i ŋ z
+toundras	t u n d ʁ a	12_other_lexical_or_en	0.1	0	0	NOM	t a w n d ʁ ə z
+call-girls	k ɔ l ɡ œ ʁ l	12_other_lexical_or_en	0.09	0	0	NOM	k ɔ l ɡ œ l z
+feta	f ɛ t a	12_other_lexical_or_en	0.09	0	0	NOM	f ə t a
+lemmings	l ɛ m i ŋ	4_extra_final_s_z	0.09	0	0	NOM	l ɛ m i ŋ z
+multimillionnaire	m y l t i m i l j o n ɛ ʁ	12_other_lexical_or_en	0.09	0	0	ADJ,NOM	m y l t i m i j j ɔ n ɛ ʁ
+non-alignés	n ɔ n a l i ɲ e	12_other_lexical_or_en	0.09	0	0	ADJ	n ɔ̃ a l i ɲ e
+triumvir	t ʁ i j ɔ m v i ʁ	12_other_lexical_or_en	0.09	0	0	NOM	t ʁ i y m v i ʁ
+éthylène	e t i l ɛ n	1_espeak_en_th_hallucination	0.09	0	0	NOM	i s a j l i n
+menthols	m ɑ̃ t ɔ l	1_espeak_en_th_hallucination	0.08	0	0	NOM	m ɛ n s ɔ l z
+millenium	m i l e n j ɔ m	12_other_lexical_or_en	0.08	0	0	NOM	m i l n j ɔ m
+picolent	p i k ɔ l	3_ent_nasalized_verb	0.08	0	0	VER	p i k o l ɑ̃
+accessit	a k s e s i t	12_other_lexical_or_en	0.07	0	0	NOM	a k s ɛ s i
+accolent	a k ɔ l	3_ent_nasalized_verb	0.07	0	0	VER	a k o l ɑ̃
+alertions	a l ɛ ʁ t j ɔ̃	12_other_lexical_or_en	0.07	0	0	VER	a l ɛ ʁ s j ɔ̃
+altuglas	a l t y ɡ l a s	5_missing_final_consonant	0.07	0	0	NOM	a l t y ɡ l a
+amarrent	a m a ʁ	3_ent_nasalized_verb	0.07	0	0	VER	a m a ʁ ɑ̃
+anachorètes	a n a k o ʁ ɛ t	10_ch_k_vs_sh	0.07	0	0	NOM	a n a ʃ o ʁ ɛ t
+anorexies	a n o ʁ ɛ k s i	12_other_lexical_or_en	0.07	0	0	NOM	a n o ʁ ɛ ɡ z i
+anthracites	ɑ̃ t ʁ a s i t	12_other_lexical_or_en	0.07	0	0	NOM	a n s ʁ a s a j t s
+anthropomorphe	ɑ̃ t ʁ o p o m ɔ ʁ f	1_espeak_en_th_hallucination	0.07	0	0	ADJ	a n s ʁ ə p ə m ɔ f
+anthropométriques	ɑ̃ t ʁ o p o m e t ʁ i k	1_espeak_en_th_hallucination	0.07	0	0	ADJ	a n s ʁ ə p ə m e j t ʁ i k s
+anthropoïde	ɑ̃ t ʁ o p o i d	1_espeak_en_th_hallucination	0.07	0	0	ADJ,NOM	a n s ʁ ə p ə ʁ i d
+articulent	a ʁ t i k y l	3_ent_nasalized_verb	0.07	0	0	VER	a ʁ t i k y l ɑ̃
+asociale	a s o s j a l	12_other_lexical_or_en	0.07	0	0	ADJ,NOM	a z o s j a l
+aspergillus	a s p ɛ ʁ ʒ i l y s	12_other_lexical_or_en	0.07	0	0	NOM	a s p ɛ ʁ ʒ i j y
+authentifiait	o t ɑ̃ t i f j ɛ	1_espeak_en_th_hallucination	0.07	0	0	VER	ɔ s ɛ n t i f i e j t
+authentifient	o t ɑ̃ t i f i	1_espeak_en_th_hallucination	0.07	0	0	VER	ɔ s ɛ n t i f i ə n t
+bintje	b i n t ʃ	12_other_lexical_or_en	0.07	0	0	NOM	b ɛ̃ t ʒ
+bisexualité	b i s ɛ k s y a l i t e	12_other_lexical_or_en	0.07	0	0	NOM	b i z ɛ k s y a l i t e
+bisexué	b i s ɛ k s y e	12_other_lexical_or_en	0.07	0	0	ADJ	b i z ɛ k s y e
+blanchiments	b l ɑ̃ ʃ i m ɑ̃	5_missing_final_consonant	0.07	0	0	NOM	b l ɑ̃ ʃ i m
+boulent	b u l	3_ent_nasalized_verb	0.07	0	0	VER	b u l ɑ̃
+cajolent	k a ʒ ɔ l	3_ent_nasalized_verb	0.07	0	0	VER	k a ʒ o l ɑ̃
+cantaloups	k ɑ̃ t a l u	6_extra_final_consonant	0.07	0	0	NOM	k ɑ̃ t a l u p
+carambolent	k a ʁ ɑ̃ b ɔ l	3_ent_nasalized_verb	0.07	0	0	VER	k a ʁ ɑ̃ b o l ɑ̃
+carrent	k a ʁ	3_ent_nasalized_verb	0.07	0	0	VER	k a ʁ ɑ̃
+chiromancien	k i ʁ o m ɑ̃ s j ɛ̃	10_ch_k_vs_sh	0.07	0	0	NOM	ʃ i ʁ o m ɑ̃ s j ɛ̃
+chiromanciens	k i ʁ o m ɑ̃ s j ɛ̃	10_ch_k_vs_sh	0.07	0	0	NOM	ʃ i ʁ o m ɑ̃ s j ɛ̃
+colibacilles	k o l i b a s i l	12_other_lexical_or_en	0.07	0	0	NOM	k o l i b a s i j
+compulsons	k ɔ̃ p y l s ɔ̃	12_other_lexical_or_en	0.07	0	0	VER	k ə m p œ l s ə n z
+conversons	k ɔ̃ v ɛ ʁ s ɔ̃	12_other_lexical_or_en	0.07	0	0	VER	k ə v ɛ s ɔ̃ z
+convolent	k ɔ̃ v o l	3_ent_nasalized_verb	0.07	0	0	VER	k ɔ̃ v o l ɑ̃
+cosys	k o z i	12_other_lexical_or_en	0.07	0	0	NOM	k o z i z
+cothurne	k o t y ʁ n	1_espeak_en_th_hallucination	0.07	0	0	NOM	k ɔ s œ n
+craignirent	k ʁ ɛ ɲ i ʁ	12_other_lexical_or_en	0.07	0	0	VER	k ʁ ɛ ɲ ʁ
+craignissent	k ʁ ɛ ɲ i s	12_other_lexical_or_en	0.07	0	0	VER	k ʁ ɛ ɲ s
+crawlait	k ʁ o l ɛ	12_other_lexical_or_en	0.07	0	0	VER	k ʁ ɔ l e j t
+crawlé	k ʁ o l e	12_other_lexical_or_en	0.07	0	0	ADJ	k ʁ ɔ l e j
+derbys	d ɛ ʁ b i	12_other_lexical_or_en	0.07	0	0	NOM	d a b i z
+desquamation	d ɛ s k w a m a s j ɔ̃	11_qu_kw_vs_k	0.07	0	0	NOM	d e k a m a s j ɔ̃
+dessaoulent	d e s u l	3_ent_nasalized_verb	0.07	0	0	VER	d ɛ s u l ɑ̃
+dessaoulés	d e s u l e	12_other_lexical_or_en	0.07	0	0	VER	d ɛ s a u l e
+dessers	d e s ɛ ʁ	12_other_lexical_or_en	0.07	0	0	VER	d ɛ s e
+diaconesses	d j a k o n ɛ s	12_other_lexical_or_en	0.07	0	0	NOM	d j a k o n s
+douces-amères	d u s a m ɛ ʁ	12_other_lexical_or_en	0.07	0	0	NOM	d u s z a m ɛ ʁ
+dual	d y a l	12_other_lexical_or_en	0.07	0	0	ADJ	d j u ə l
+dégomment	d e ɡ ɔ m	3_ent_nasalized_verb	0.07	0	0	VER	d e ɡ ɔ m ɑ̃
+démantibulent	d e m ɑ̃ t i b y l	3_ent_nasalized_verb	0.07	0	0	VER	d e m ɑ̃ t i b y l ɑ̃
+démythifie	d e m i t i f i	1_espeak_en_th_hallucination	0.07	0	0	VER	d e j m i s i f i
+démythifié	d e m i t i f j e	1_espeak_en_th_hallucination	0.07	0	0	VER	d e j m i s i f i e j
+dénomment	d e n ɔ m	3_ent_nasalized_verb	0.07	0	0	VER	d e n ɔ m ɑ̃
+désarticulent	d e z a ʁ t i k y l	3_ent_nasalized_verb	0.07	0	0	VER	d e z a ʁ t i k y l ɑ̃
+désolidarisa	d e s o l i d a ʁ i z a	12_other_lexical_or_en	0.07	0	0	VER	d e z o l i d a ʁ i z a
+désolidarisaient	d e s o l i d a ʁ i z ɛ	12_other_lexical_or_en	0.07	0	0	VER	d e z o l i d a ʁ i z ɛ
+désolidarisé	d e s o l i d a ʁ i z e	12_other_lexical_or_en	0.07	0	0	VER	d e z o l i d a ʁ i z e
+désolidarisés	d e s o l i d a ʁ i z e	12_other_lexical_or_en	0.07	0	0	VER	d e z o l i d a ʁ i z e
+dévident	d e v i d	3_ent_nasalized_verb	0.07	0	0	VER	d e v i d ɑ̃
+enthousiasmai	ɑ̃ t u z j a s m e	12_other_lexical_or_en	0.07	0	0	VER	n s a w z i a z m e
+enthousiasmais	ɑ̃ t u z j a s m ɛ	12_other_lexical_or_en	0.07	0	0	VER	n s a w z i a z m e j
+enthousiasmante	ɑ̃ t u z j a s m ɑ̃ t	12_other_lexical_or_en	0.07	0	0	ADJ	ɛ n s a w z i a z m a n t e j
+enthousiasmèrent	ɑ̃ t u z j a s m ɛ ʁ	12_other_lexical_or_en	0.07	0	0	VER	ɛ n s a w z i a z m ə ʁ ə n t
+ethnologiques	ɛ t n o l o ʒ i k	1_espeak_en_th_hallucination	0.07	0	0	ADJ	ɛ s n o l ə d ʒ i k s
+euthanasies	ø t a n a z i	12_other_lexical_or_en	0.07	0	0	NOM	ø t a n ə s i z
+extrapolent	ɛ k s t ʁ a p ɔ l	3_ent_nasalized_verb	0.07	0	0	VER	ɛ k s t ʁ a p o l ɑ̃
+faufil	f o f i l	5_missing_final_consonant	0.07	0	0	NOM	f o f i
+fayotaient	f a j o t ɛ	12_other_lexical_or_en	0.07	0	0	VER	f ɛ j o t ɛ
+fayotait	f a j o t ɛ	12_other_lexical_or_en	0.07	0	0	VER	f ɛ j o t ɛ
+fayotée	f a j o t e	12_other_lexical_or_en	0.07	0	0	VER	f ɛ j o t e
+flemmarde	f l ɛ m a ʁ d	12_other_lexical_or_en	0.07	0	0	ADJ,NOM,VER	f l ɑ̃ m a ʁ d
+flemmardise	f l ɛ m a ʁ d i z	12_other_lexical_or_en	0.07	0	0	NOM	f l ɑ̃ m a ʁ d i z
+goals	ɡ o l	4_extra_final_s_z	0.07	0	0	NOM	ɡ o l z
+gomment	ɡ ɔ m	3_ent_nasalized_verb	0.07	0	0	VER	ɡ ɔ m ɑ̃
+gotha	ɡ o t a	1_espeak_en_th_hallucination	0.07	0	0	NOM	ɡ ɔ s ə
+hollywoodiennes	ɔ l i w u d j ɛ n	12_other_lexical_or_en	0.07	0	0	ADJ	ɔ l j w ɔ o d j ɛ n
+houligan	u l i ɡ a n	12_other_lexical_or_en	0.07	0	0	NOM	u l i ɡ ɑ̃
+hululent	y l y l	3_ent_nasalized_verb	0.07	0	0	VER	y l y l ɑ̃
+hyacinthe	j a s ɛ̃ t	12_other_lexical_or_en	0.07	0	0	NOM	a j a s i n z
+hétérosexuelles	e t e ʁ o s ɛ k s y ɛ l	12_other_lexical_or_en	0.07	0	0	ADJ	e t e ʁ o z ɛ k s y ɛ l
+idiosyncrasie	i d j o s ɛ̃ k ʁ a z i	12_other_lexical_or_en	0.07	0	0	NOM	i d j o z ɛ̃ k ʁ a z i
+immiscent	i m i s	3_ent_nasalized_verb	0.07	0	0	VER	i m i s ɑ̃
+inoculent	i n o k y l	3_ent_nasalized_verb	0.07	0	0	VER	i n o k y l ɑ̃
+instillera	ɛ̃ s t i l ə ʁ a	12_other_lexical_or_en	0.07	0	0	VER	ɛ̃ s t i j ʁ a
+interviewers	ɛ̃ t ɛ ʁ v j u v œ ʁ	12_other_lexical_or_en	0.07	0	0	NOM	ɛ̃ t ɛ ʁ v j u v e
+intra-muros	ɛ̃ t ʁ a m y ʁ o s	5_missing_final_consonant	0.07	0	0	ADV	ɛ̃ t ʁ a m y ʁ o
+jactions	ʒ a k t j ɔ̃	12_other_lexical_or_en	0.07	0	0	VER	ʒ a k s j ɔ̃
+joggeur	d ʒ ɔ ɡ œ ʁ	12_other_lexical_or_en	0.07	0	0	NOM	ʒ ɔ ɡ œ ʁ
+joggings	d ʒ ɔ ɡ i ŋ	4_extra_final_s_z	0.07	0	0	NOM	d ʒ ɔ ɡ i ŋ z
+lamentions	l a m ɑ̃ t j ɔ̃	12_other_lexical_or_en	0.07	0	0	VER	l a m ɑ̃ s j ɔ̃
+lied	l i d	12_other_lexical_or_en	0.07	0	0	NOM	l a j d
+liment	l i m	3_ent_nasalized_verb	0.07	0	0	VER	l i m ɑ̃
+lipide	l i p i d	12_other_lexical_or_en	0.07	0	0	NOM	l i p a j d
+lithographié	l i t o ɡ ʁ a f j e	1_espeak_en_th_hallucination	0.07	0	0	VER	l i s ə ɡ ʁ a f j e j
+lithos	l i t o	1_espeak_en_th_hallucination	0.07	0	0	NOM	l i s o z
+légitiment	l e ʒ i t i m	3_ent_nasalized_verb	0.07	0	0	VER	l e ʒ i t i m ɑ̃
+léthargies	l e t a ʁ ʒ i	1_espeak_en_th_hallucination	0.07	0	0	NOM	l e j s a d ʒ i z
+matheuse	m a t ø z	12_other_lexical_or_en	0.07	0	0	NOM	m a s j u s
+mencheviks	m ɛ n ʃ e v i k	12_other_lexical_or_en	0.07	0	0	NOM	m ɑ̃ ʃ v i k
+mijotions	m i ʒ o t j ɔ̃	12_other_lexical_or_en	0.07	0	0	VER	m i ʒ o s j ɔ̃
+milords	m i l ɔ ʁ	6_extra_final_consonant	0.07	0	0	NOM	m i l ɔ ʁ d
+misanthropiques	m i z ɑ̃ t ʁ o p i k	12_other_lexical_or_en	0.07	0	0	ADJ	m i s a n s ʁ ə p i k s
+modulent	m o d y l	3_ent_nasalized_verb	0.07	0	0	VER	m o d y l ɑ̃
+monolithes	m o n o l i t	1_espeak_en_th_hallucination	0.07	0	0	NOM	m ɔ n o l a j z z
+monosyllabique	m o n o s i l a b i k	12_other_lexical_or_en	0.07	0	0	ADJ	m o n o z i l a b i k
+monosyllabiques	m o n o s i l a b i k	12_other_lexical_or_en	0.07	0	0	ADJ	m o n o z i l a b i k
+munificents	m y n i f i s ɑ̃	5_missing_final_consonant	0.07	0	0	ADJ	m y n i f i s
+mythifier	m i t i f j e	1_espeak_en_th_hallucination	0.07	0	0	VER	m i s i f a j ə
+métapsychologie	m e t a p s i k o l o ʒ i	10_ch_k_vs_sh	0.07	0	0	NOM	m e t a p s i ʃ o l o ʒ i
+non-existence	n ɔ n ɛ ɡ z i s t ɑ̃ s	12_other_lexical_or_en	0.07	0	0	NOM	n ɔ̃ ɛ ɡ z i s t ɑ̃ s
+octosyllabe	ɔ k t o s i l a b	12_other_lexical_or_en	0.07	0	0	NOM	ɔ k t o z i l a b
+papayer	p a p a j e	12_other_lexical_or_en	0.07	0	0	NOM	p a p ɛ j e
+papayers	p a p a j e	12_other_lexical_or_en	0.07	0	0	NOM	p a p ɛ j e
+pedigrees	p e d i ɡ ʁ e	4_extra_final_s_z	0.07	0	0	NOM	p e d i ɡ ʁ e z
+perestroïka	p e ʁ ɛ s t ʁ o i k a	12_other_lexical_or_en	0.07	0	0	NOM	p ə ʁ ɛ s t ʁ ɔ i k a
+piaulent	p j o l	3_ent_nasalized_verb	0.07	0	0	VER	p j o l ɑ̃
+pithiviers	p i t i v j e	1_espeak_en_th_hallucination	0.07	0	0	NOM	p i s i v i j ə z
+plument	p l y m	3_ent_nasalized_verb	0.07	0	0	VER	p l y m ɑ̃
+plus-que-parfait	p l y s k ə p a ʁ f ɛ	12_other_lexical_or_en	0.07	0	0	NOM	p l y k ə p a ʁ f ɛ
+plus-que-parfaits	p l y s k ə p a ʁ f ɛ	12_other_lexical_or_en	0.07	0	0	NOM	p l y k ə p a ʁ f ɛ
+postillonné	p ɔ s t i j o n e	12_other_lexical_or_en	0.07	0	0	VER	p o s t i l ɔ n e
+psychosociologie	p s i k o s o s j o l o ʒ i	12_other_lexical_or_en	0.07	0	0	NOM	p s i k o z o s j o l o ʒ i
+psychés	p s i ʃ e	10_ch_k_vs_sh	0.07	0	0	NOM	p s i k ə a k s ɑ̃ t ɛ ɡ y
+pythagoricien	p i t a ɡ o ʁ i s j ɛ̃	12_other_lexical_or_en	0.07	0	0	ADJ	p a j s a ɡ ɔ ʁ i ʃ ə n
+péréquations	p e ʁ e k w a s j ɔ̃	11_qu_kw_vs_k	0.07	0	0	NOM	p e ʁ e k a s j ɔ̃
+quartette	k w a ʁ t ɛ t	11_qu_kw_vs_k	0.07	0	0	NOM	k a ʁ t ɛ t
+quartettes	k w a ʁ t ɛ t	11_qu_kw_vs_k	0.07	0	0	NOM	k a ʁ t ɛ t
+ratiocinait	ʁ a s j o s i n ɛ	7_ti_t_vs_s	0.07	0	0	VER	ʁ a t j o s i n ɛ
+ratiocinant	ʁ a s j o s i n ɑ̃	7_ti_t_vs_s	0.07	0	0	VER	ʁ a t j o s i n ɑ̃
+redémarrent	ʁ ə d e m a ʁ	3_ent_nasalized_verb	0.07	0	0	VER	ʁ ə d e m a ʁ ɑ̃
+remaillaient	ʁ ə m a j ɛ	12_other_lexical_or_en	0.07	0	0	VER	ʁ i m e j l e j ə n t
+remaillant	ʁ ə m a j ɑ̃	12_other_lexical_or_en	0.07	0	0	VER	ʁ i m e j l ə n t
+remailler	ʁ ə m a j e	12_other_lexical_or_en	0.07	0	0	VER	ʁ i m e j l ə
+remaillés	ʁ ə m a j e	12_other_lexical_or_en	0.07	0	0	VER	ʁ i m e j l e j z
+renversons	ʁ ɑ̃ v ɛ ʁ s ɔ̃	12_other_lexical_or_en	0.07	0	0	VER	ʁ ɛ n v ə s ə n z
+riviera	ʁ i v j ɛ ʁ a	12_other_lexical_or_en	0.07	0	0	NOM	ʁ i v i ʁ a
+ronéotions	ʁ o n e o t j ɔ̃	12_other_lexical_or_en	0.07	0	0	VER	ʁ o n e o s j ɔ̃
+récapitulent	ʁ e k a p i t y l	3_ent_nasalized_verb	0.07	0	0	VER	ʁ e k a p i t y l ɑ̃
+saoula	s u l a	12_other_lexical_or_en	0.07	0	0	VER	s a u l a
+saoulant	s u l ɑ̃	12_other_lexical_or_en	0.07	0	0	VER	s a u l ɑ̃
+saoulions	s u l j ɔ̃	12_other_lexical_or_en	0.07	0	0	VER	s a u l j ɔ̃
+scotchons	s k ɔ t ʃ ɔ̃	12_other_lexical_or_en	0.07	0	0	VER	s k ɔ t ʃ ɔ n z
+seing	s ɛ̃	12_other_lexical_or_en	0.07	0	0	NOM	s ɛ i ŋ
+shootai	ʃ u t e	12_other_lexical_or_en	0.07	0	0	VER	ʃ u t a j
+shooterai	ʃ u t ə ʁ e	12_other_lexical_or_en	0.07	0	0	VER	ʃ u t ʁ e j
+shooteras	ʃ u t ə ʁ a	4_extra_final_s_z	0.07	0	0	VER	ʃ u t ə ʁ a z
+shootions	ʃ u t j ɔ̃	12_other_lexical_or_en	0.07	0	0	VER	ʃ u t i n z
+shows	ʃ o	4_extra_final_s_z	0.07	0	0	NOM	ʃ o z
+sirotions	s i ʁ o t j ɔ̃	12_other_lexical_or_en	0.07	0	0	VER	s i ʁ o s j ɔ̃
+solennisèrent	s o l a n i z ɛ ʁ	12_other_lexical_or_en	0.07	0	0	VER	s o l ɛ n i z ɛ ʁ
+spencers	s p ɛ n s ɛ ʁ	12_other_lexical_or_en	0.07	0	0	NOM	s p ɑ̃ s e
+sprinta	s p ʁ i n t a	12_other_lexical_or_en	0.07	0	0	VER	s p ʁ ɛ̃ t a
+sprintait	s p ʁ i n t ɛ	12_other_lexical_or_en	0.07	0	0	VER	s p ʁ ɛ̃ t ɛ
+sprintant	s p ʁ i n t ɑ̃	12_other_lexical_or_en	0.07	0	0	VER	s p ʁ ɛ̃ t ɑ̃
+subliment	s y b l i m	3_ent_nasalized_verb	0.07	0	0	VER	s y b l i m ɑ̃
+susurrai	s y s y ʁ e	12_other_lexical_or_en	0.07	0	0	VER	s y z y ʁ e
+sympathisai	s ɛ̃ p a t i z e	12_other_lexical_or_en	0.07	0	0	VER	s i m p ə s i s e j
+sympathisantes	s ɛ̃ p a t i z ɑ̃ t	12_other_lexical_or_en	0.07	0	0	ADJ,NOM	s i m p ə s i s a n t e j z
+sympathisera	s ɛ̃ p a t i z ə ʁ a	12_other_lexical_or_en	0.07	0	0	VER	s i m p ə s i s ə ʁ ə
+sympathisions	s ɛ̃ p a t i z j ɔ̃	12_other_lexical_or_en	0.07	0	0	VER	s i m p ə s i ʒ ə n z
+tangent	t ɑ̃ ʒ ɑ̃	2_ent_truncated_noun_adj	0.07	0	0	ADJ	t ɑ̃ ʒ
+tapecul	t a p k y	6_extra_final_consonant	0.07	0	0	NOM	t a p k y l
+taxi-girl	t a k s i ɡ œ ʁ l	12_other_lexical_or_en	0.07	0	0	NOM	t a k s i ɡ œ l
+tergiversons	t ɛ ʁ ʒ i v ɛ ʁ s ɔ̃	12_other_lexical_or_en	0.07	0	0	VER	t œ d ʒ i v ə s ə ɔ̃ z
+tilburys	t i l b y ʁ i	12_other_lexical_or_en	0.07	0	0	NOM	t i l b ʁ i z
+timings	t a j m i ŋ	4_extra_final_s_z	0.07	0	0	NOM	t a j m i ŋ z
+toasté	t o s t e	12_other_lexical_or_en	0.07	0	0	VER	t ɔ a s t e
+trachéite	t ʁ a k e i t	10_ch_k_vs_sh	0.07	0	0	NOM	t ʁ a ʃ e i t
+trusterait	t ʁ œ s t ə ʁ ɛ	12_other_lexical_or_en	0.07	0	0	VER	t ʁ y s t ʁ ɛ
+trépident	t ʁ e p i d	3_ent_nasalized_verb	0.07	0	0	VER	t ʁ e p i d ɑ̃
+vagua	v a ɡ a	12_other_lexical_or_en	0.07	0	0	VER	v a ɡ w a
+vaguant	v a ɡ ɑ̃	12_other_lexical_or_en	0.07	0	0	VER	v a ɡ w a n
+wagnérienne	v a ɡ n e ʁ j ɛ n	8_gn_hard	0.07	0	0	ADJ	v a ɲ e ʁ j ɛ n
+wagnériennes	v a ɡ n e ʁ j ɛ n	8_gn_hard	0.07	0	0	ADJ	v a ɲ e ʁ j ɛ n
+western-spaghetti	w ɛ s t ɛ ʁ n s p a ɡ e t i	12_other_lexical_or_en	0.07	0	0	NOM	w ɛ s t ə n s p a ɡ ɛ t i
+yogis	j o ɡ i	12_other_lexical_or_en	0.07	0	0	NOM	j o ʒ i
+éboulent	e b u l	3_ent_nasalized_verb	0.07	0	0	VER	e b u l ɑ̃
+échotier	e k o t j e	10_ch_k_vs_sh	0.07	0	0	NOM	e ʃ o t j e
+échotière	e k o t j ɛ ʁ	10_ch_k_vs_sh	0.07	0	0	NOM	e ʃ o t j ɛ ʁ
+élisabéthain	e l i z a b e t ɛ̃	12_other_lexical_or_en	0.07	0	0	ADJ	i l i s a b e j t a j n
+éludent	e l y d	3_ent_nasalized_verb	0.07	0	0	VER	e l y d ɑ̃
+émollient	e m o l j ɑ̃	2_ent_truncated_noun_adj	0.07	0	0	ADJ	e m ɔ l i
+équarrie	e k a ʁ i	11_qu_kw_vs_k	0.07	0	0	ADJ	e k w a ʁ i
+équarrisseurs	e k a ʁ i s œ ʁ	11_qu_kw_vs_k	0.07	0	0	NOM	e k w a ʁ i s œ ʁ
+éthiopiennes	e t j o p j ɛ n	1_espeak_en_th_hallucination	0.07	0	0	ADJ,NOM	i s i o p i j ə n z
+audits	o d i t	5_missing_final_consonant	0.06	0	0	NOM	o d i
+cantaloup	k ɑ̃ t a l u	6_extra_final_consonant	0.06	0	0	NOM	k ɑ̃ t a l u p
+logarithme	l o ɡ a ʁ i t m	1_espeak_en_th_hallucination	0.05	0	0	NOM	l ɔ ɡ ə ʁ i s m
+placebos	p l a s e b o	12_other_lexical_or_en	0.05	0	0	NOM	p l a s b o
+authentifiées	o t ɑ̃ t i f j e	1_espeak_en_th_hallucination	0.04	0	0	VER	ɔ s ɛ n t i f i e j z
+authentifiés	o t ɑ̃ t i f j e	1_espeak_en_th_hallucination	0.04	0	0	VER	ɔ s ɛ n t i f i e j z
+durit	d y ʁ i t	5_missing_final_consonant	0.04	0	0	NOM	d y ʁ i
+inuit	i n y i t	5_missing_final_consonant	0.04	0	0	NOM	i n y i
+malus	m a l y s	5_missing_final_consonant	0.04	0	0	NOM	m a l y
+authentifiez	o t ɑ̃ t i f j e	1_espeak_en_th_hallucination	0.03	0	0	VER	o t ɑ̃ t i f j e z
+batifolent	b a t i f ɔ l	3_ent_nasalized_verb	0.03	0	0	VER	b a t i f o l ɑ̃
+gradient	ɡ ʁ a d j ɑ̃	2_ent_truncated_noun_adj	0.03	0	0	NOM	ɡ ʁ a d i
+immolent	i m o l	3_ent_nasalized_verb	0.03	0	0	VER	i m o l ɑ̃
+reprogramment	ʁ ə p ʁ o ɡ ʁ a m	3_ent_nasalized_verb	0.03	0	0	VER	ʁ ə p ʁ ɔ ɡ ʁ a m ɑ̃
+squats	s k w a t	5_missing_final_consonant	0.03	0	0	NOM	s k w a
+subaquatique	s y b a k w a t i k	11_qu_kw_vs_k	0.03	0	0	ADJ	s y b a k a t i k
+booms	b u m	4_extra_final_s_z	0.02	0	0	NOM	b u m z
+ignée	i ɡ n e	8_gn_hard	0.02	0	0	ADJ	i ɲ e
+listings	l i s t i ŋ	4_extra_final_s_z	0.02	0	0	NOM	l i s t i ŋ z
+logarithmique	l o ɡ a ʁ i t m i k	1_espeak_en_th_hallucination	0.02	0	0	ADJ	l ɔ ɡ ə ʁ i s m i k
+ratiocination	ʁ a s j o s i n a s j ɔ̃	7_ti_t_vs_s	0.02	0	0	NOM	ʁ a t j o s i n a s j ɔ̃
+scratcher	s k ʁ a t ʃ e	6_extra_final_consonant	0.02	0	0	VER	s k ʁ a t ʃ e ʁ
+trichloréthylène	t ʁ i k l o ʁ e t i l ɛ n	1_espeak_en_th_hallucination	0.02	0	0	NOM	t ʁ i k l ɔ ʁ e j s i l i n
+biorythme	b j o ʁ i t m	1_espeak_en_th_hallucination	0.01	0	0	NOM	b a j o ʁ i s m
+crésus	k ʁ e z y s	5_missing_final_consonant	0.01	0	0	NOM	k ʁ e z y
+desquame	d ɛ s k w a m	11_qu_kw_vs_k	0.01	0	0	VER	d e k a m
+dispatcher	d i s p a t ʃ e	6_extra_final_consonant	0.01	0	0	VER	d i s p a t ʃ e ʁ
+désolent	d e z ɔ l	3_ent_nasalized_verb	0.01	0	0	VER	d e z o l ɑ̃
+feeder	f i d œ ʁ	9_er_r_final	0.01	0	0	NOM	f i d ə
+hamamélis	a m a m e l i s	5_missing_final_consonant	0.01	0	0	NOM	a m a m e l i
+pythagoriques	p i t a ɡ o ʁ i k	1_espeak_en_th_hallucination	0.01	0	0	ADJ	p a j s a ɡ ə ʁ i k s
+shooteraient	ʃ u t ə ʁ ɛ	6_extra_final_consonant	0.01	0	0	VER	ʃ u t ə ʁ ɛ t
+sixtus	s i k s t y s	5_missing_final_consonant	0.01	0	0	NOM	s i k s t y
+white-spirit	w a j t s p i ʁ i t	5_missing_final_consonant	0.01	0	0	NOM	w a j t s p i ʁ i
+échographier	e k o ɡ ʁ a f j e	10_ch_k_vs_sh	0.01	0	0	VER	e ʃ o ɡ ʁ a f j e
+présélection	p ʁ e s e l ɛ k s j ɔ̃	12_other_lexical_or_en	0.20	0	0	NOM	p ʁ e z e l ɛ k s j ɔ̃
+présélections	p ʁ e s e l ɛ k s j ɔ̃	12_other_lexical_or_en	0.10	0	0	NOM	p ʁ e z e l ɛ k s j ɔ̃
+écosystèmes	e k o s i s t ɛ m	12_other_lexical_or_en	0.20	0	0	NOM	e k o z i s t ɛ m

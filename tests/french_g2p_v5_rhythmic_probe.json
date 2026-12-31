@@ -1,0 +1,18 @@
+[
+  {"id": "rhy_haricots", "text": "Les haricots verts attendent.", "word_stress": {"Les": 0, "haricots": 2, "verts": 1, "attendent": 1}},
+  {"id": "rhy_propn_pair", "text": "Anaïs Moreau arrive demain.", "word_stress": {"Anaïs": 2, "Moreau": 1, "arrive": 2, "demain": 1}},
+  {"id": "rhy_adj_noun", "text": "Une petite ville calme et lumineuse.", "word_stress": {"Une": 0, "petite": 2, "ville": 2, "calme": 1, "et": 0, "lumineuse": 1}},
+  {"id": "rhy_de_nmod", "text": "Il achète trois pommes de terre fraîches.", "word_stress": {"Il": 0, "achète": 1, "trois": 2, "pommes": 2, "de": 0, "terre": 2, "fraîches": 1}},
+  {"id": "rhy_heros_guard", "text": "Le héros arrive.", "word_stress": {"Le": 0, "héros": 1, "arrive": 1}},
+  {"id": "rhy_aux_verb", "text": "Elle a obtenu un nouveau contrat.", "word_stress": {"Elle": 0, "a": 0, "obtenu": 2, "un": 0, "nouveau": 2, "contrat": 1}},
+  {"id": "rhy_before_conj", "text": "Le projet avance mais le budget reste stable.", "word_stress": {"Le": 0, "projet": 1, "avance": 1, "mais": 0, "le": 0, "budget": 1, "reste": 2, "stable": 1}},
+  {"id": "rhy_comma_boundary", "text": "Ce matin, le président français parle.", "word_stress": {"Ce": 0, "matin": 1, "le": 0, "président": 2, "français": 1, "parle": 1}},
+  {"id": "rhy_verb_num_guard", "text": "Le billet coûte vingt euros.", "word_stress": {"Le": 0, "billet": 1, "coûte": 1, "vingt": 2, "euros": 1}},
+  {"id": "rhy_noun_propn", "text": "Le docteur Martin habite rue Pasteur.", "word_stress": {"Le": 0, "docteur": 2, "Martin": 1, "habite": 2, "rue": 2, "Pasteur": 1}},
+  {"id": "rhy_neg_clitic_np", "text": "Ce soir l'équipe joue.", "word_stress": {"Ce": 0, "soir": 1, "l'équipe": 1, "joue": 1}},
+  {"id": "rhy_neg_sconj_quil", "text": "Il pense qu'il viendra.", "word_stress": {"Il": 0, "pense": 1, "qu'il": 0, "viendra": 1}},
+  {"id": "rhy_neg_rel_verb_verb", "text": "Les enfants qui jouent courent.", "word_stress": {"Les": 0, "enfants": 1, "qui": 0, "jouent": 1, "courent": 1}},
+  {"id": "rhy_neg_matin_paul", "text": "Ce matin Paul part.", "word_stress": {"Ce": 0, "matin": 1, "Paul": 1, "part": 1}},
+  {"id": "rhy_neg_livre_a_marie", "text": "Il donne le livre à Marie.", "word_stress": {"Il": 0, "donne": 2, "le": 0, "livre": 1, "à": 0, "Marie": 1}},
+  {"id": "rhy_neg_des_det", "text": "Il donne aux enfants des livres.", "word_stress": {"Il": 0, "donne": 2, "aux": 0, "enfants": 1, "des": 0, "livres": 1}}
+]

@@ -1,0 +1,864 @@
+[
+  {
+    "id": "th_01",
+    "cat": "en_th",
+    "text": "Un produit authentique et artisanal.",
+    "expect": [
+      "o t ɑ̃ t i k"
+    ],
+    "forbid": [
+      "ɔ s ə n",
+      "s ə n t"
+    ]
+  },
+  {
+    "id": "th_02",
+    "cat": "en_th",
+    "text": "Cet algorithme calcule un logarithme rapide.",
+    "expect": [
+      "a l ɡ",
+      "ʁ i t m",
+      "l o ɡ a ʁ i t m"
+    ],
+    "forbid": [
+      "ʁ i s m"
+    ]
+  },
+  {
+    "id": "th_03",
+    "cat": "en_th",
+    "text": "Le film est rythmé et très enthousiaste.",
+    "expect": [
+      "ʁ i t m e",
+      "ɑ̃ t u z j a s t"
+    ],
+    "forbid": [
+      "ʁ i s m",
+      "s a w z"
+    ]
+  },
+  {
+    "id": "th_04",
+    "cat": "en_th",
+    "text": "L'anthropologue étudie une ethnie ancienne.",
+    "expect": [
+      "ɑ̃ t ʁ",
+      "l ɔ ɡ"
+    ],
+    "forbid": [
+      "a n s ʁ",
+      "ɛ s n"
+    ]
+  },
+  {
+    "id": "th_05",
+    "cat": "en_th",
+    "text": "Le psychopathe souffre de léthargie.",
+    "expect": [
+      "p s i k",
+      "p a t",
+      "l e t a ʁ ʒ i"
+    ],
+    "forbid": [
+      "s a j k",
+      "l e j s"
+    ]
+  },
+  {
+    "id": "th_06",
+    "cat": "en_th",
+    "text": "Il boit un thé à la menthe fraîche.",
+    "expect": [
+      "m ɑ̃ t"
+    ],
+    "forbid": [
+      "m ɛ n z"
+    ]
+  },
+  {
+    "id": "th_07",
+    "cat": "en_th",
+    "text": "Un mammouth devant un monolithe de pierre.",
+    "expect": [
+      "m a m u t",
+      "l i t"
+    ],
+    "forbid": [
+      "m a m a w s",
+      "l a j z"
+    ]
+  },
+  {
+    "id": "th_08",
+    "cat": "en_th",
+    "text": "Elle a sympathisé avec les sympathisants.",
+    "expect": [
+      "s ɛ̃ p a t i z e",
+      "s ɛ̃ p a t i z ɑ̃"
+    ],
+    "forbid": [
+      "s i m p ə s"
+    ]
+  },
+  {
+    "id": "th_09",
+    "cat": "en_th",
+    "text": "Le médecin utilise son stéthoscope contre l'hypothermie.",
+    "expect": [
+      "s t e t",
+      "s k ɔ p",
+      "t ɛ ʁ m i"
+    ],
+    "forbid": [
+      "s t e j s",
+      "s œ m i"
+    ]
+  },
+  {
+    "id": "th_10",
+    "cat": "en_th",
+    "text": "Une batterie au lithium et du méthane.",
+    "expect": [
+      "l i t j ɔ m",
+      "m e t a n"
+    ],
+    "forbid": [
+      "l i s i",
+      "m e j s"
+    ]
+  },
+  {
+    "id": "th_11",
+    "cat": "en_th",
+    "text": "Il n'a plus de thune après son cours de maths.",
+    "expect": [
+      "t y n",
+      "m a t"
+    ],
+    "forbid": [
+      "s j u n",
+      "m a s s"
+    ]
+  },
+  {
+    "id": "th_12",
+    "cat": "en_th",
+    "text": "Elle souffre d'arthrose et d'une thrombose.",
+    "expect": [
+      "a ʁ t ʁ o z",
+      "t ʁ ɔ̃ b o z"
+    ],
+    "forbid": [
+      "a s ʁ o z",
+      "s ʁ ɔ m"
+    ]
+  },
+  {
+    "id": "ent_n_01",
+    "cat": "ent_trunc",
+    "text": "Le notaire lit son testament aujourd'hui.",
+    "expect": [
+      "t ɛ s t a m ɑ̃"
+    ],
+    "forbid": [
+      "t ɛ s t a m <sp>"
+    ]
+  },
+  {
+    "id": "ent_n_02",
+    "cat": "ent_trunc",
+    "text": "Elle a un tempérament calme et indulgent.",
+    "expect": [
+      "t ɑ̃ p e ʁ a m ɑ̃",
+      "ɛ̃ d y l ʒ ɑ̃"
+    ],
+    "forbid": [
+      "t ɑ̃ p e ʁ a m <sp>",
+      "ɛ̃ d y l ʒ ."
+    ]
+  },
+  {
+    "id": "ent_n_03",
+    "cat": "ent_trunc",
+    "text": "Un repas succulent et dûment préparé.",
+    "expect": [
+      "s y k y l ɑ̃",
+      "d y m ɑ̃"
+    ],
+    "forbid": [
+      "s y k y l <sp>",
+      "d y m <sp>"
+    ]
+  },
+  {
+    "id": "ent_n_04",
+    "cat": "ent_trunc",
+    "text": "Il travaille assidûment comme profil polyvalent.",
+    "expect": [
+      "a s i d y m ɑ̃",
+      "v a l ɑ̃"
+    ],
+    "forbid": [
+      "a s i d y m <sp>",
+      "v a l ."
+    ]
+  },
+  {
+    "id": "ent_n_05",
+    "cat": "ent_trunc",
+    "text": "Derrière le paravent, un fervent confident attend.",
+    "expect": [
+      "p a ʁ a v ɑ̃",
+      "f ɛ ʁ v ɑ̃",
+      "k ɔ̃ f i d ɑ̃"
+    ],
+    "forbid": [
+      "p a ʁ a v ,"
+    ]
+  },
+  {
+    "id": "ent_n_06",
+    "cat": "ent_trunc",
+    "text": "Ce détergent laisse un relent désagréable.",
+    "expect": [
+      "d e t ɛ ʁ ʒ ɑ̃",
+      "ʁ ə l ɑ̃"
+    ],
+    "forbid": [
+      "d e t ɛ ʁ ʒ <sp>",
+      "ʁ ə l <sp>"
+    ]
+  },
+  {
+    "id": "ent_n_07",
+    "cat": "ent_trunc",
+    "text": "Le calcul du gradient est un ingrédient clé.",
+    "expect": [
+      "ɡ ʁ a d j ɑ̃",
+      "ɛ̃ ɡ ʁ e d j ɑ̃"
+    ],
+    "forbid": [
+      "ɡ ʁ a d i <sp>",
+      "ɛ̃ ɡ ʁ e d j <sp>"
+    ]
+  },
+  {
+    "id": "ent_v_01",
+    "cat": "ent_verb",
+    "text": "Les avions survolent la ville et s'envolent.",
+    "expect": [
+      "s y ʁ v ɔ l <sp>",
+      "ɑ̃ v ɔ l ."
+    ],
+    "forbid": [
+      "v ɔ l ɑ̃",
+      "v o l ɑ̃"
+    ]
+  },
+  {
+    "id": "ent_v_02",
+    "cat": "ent_verb",
+    "text": "Les voitures roulent et démarrent vite.",
+    "expect": [
+      "ʁ u l <sp>",
+      "d e m a ʁ <sp>"
+    ],
+    "forbid": [
+      "ʁ u l ɑ̃",
+      "d e m a ʁ ɑ̃"
+    ]
+  },
+  {
+    "id": "ent_v_03",
+    "cat": "ent_verb",
+    "text": "Les rivières coulent et se déroulent lentement.",
+    "expect": [
+      "k u l <sp>",
+      "d e ʁ u l <sp>"
+    ],
+    "forbid": [
+      "k u l ɑ̃",
+      "d e ʁ u l ɑ̃"
+    ]
+  },
+  {
+    "id": "ent_v_04",
+    "cat": "ent_verb",
+    "text": "Ils décident et imposent leurs règles.",
+    "expect": [
+      "d e s i d <sp>",
+      "ɛ̃ p o z <sp>"
+    ],
+    "forbid": [
+      "d e s i d ɑ̃",
+      "ɛ̃ p o z ɑ̃"
+    ]
+  },
+  {
+    "id": "ent_v_05",
+    "cat": "ent_verb",
+    "text": "Les joueurs se nomment et consomment peu.",
+    "expect": [
+      "n ɔ m <sp>",
+      "k ɔ̃ s ɔ m <sp>"
+    ],
+    "forbid": [
+      "n ɔ m ɑ̃",
+      "k ɔ̃ s ɔ m ɑ̃"
+    ]
+  },
+  {
+    "id": "ent_v_06",
+    "cat": "ent_verb",
+    "text": "Ils reculent, annulent et referment la porte.",
+    "expect": [
+      "ʁ ə k y l ,",
+      "a n y l <sp>",
+      "ʁ ə f ɛ ʁ m <sp>"
+    ],
+    "forbid": [
+      "ʁ ə k y l ɑ̃",
+      "a n y l ɑ̃",
+      "f ɛ ʁ m ɑ̃"
+    ]
+  },
+  {
+    "id": "ent_v_07",
+    "cat": "ent_verb",
+    "text": "Ces résultats stimulent et régulent le marché.",
+    "expect": [
+      "s t i m y l <sp>",
+      "ʁ e ɡ y l <sp>"
+    ],
+    "forbid": [
+      "s t i m y l ɑ̃",
+      "ʁ e ɡ y l ɑ̃"
+    ]
+  },
+  {
+    "id": "fin_01",
+    "cat": "final_c",
+    "text": "Je ressens un vrai soulagement et je consens.",
+    "expect": [
+      "ʁ ə s ɑ̃ <sp>",
+      "k ɔ̃ s ɑ̃ ."
+    ],
+    "forbid": [
+      "ʁ ə s ɑ̃ n",
+      "k ɔ̃ s ɑ̃ n"
+    ]
+  },
+  {
+    "id": "fin_02",
+    "cat": "final_c",
+    "text": "Cet audit révèle un déficit dans l'appart.",
+    "expect": [
+      "o d i t <sp>",
+      "d e f i s i t <sp>",
+      "a p a ʁ t ."
+    ],
+    "forbid": [
+      "o d i <sp>",
+      "d e f i s i <sp>",
+      "a p a ʁ ."
+    ]
+  },
+  {
+    "id": "fin_03",
+    "cat": "final_c",
+    "text": "Il utilise un tournevis et un atlas du cosmos.",
+    "expect": [
+      "t u ʁ n ə v i s <sp>",
+      "a t l a s <sp>",
+      "k ɔ s m o s ."
+    ],
+    "forbid": [
+      "t u ʁ n ə v i <sp>",
+      "a t l a <sp>",
+      "k ɔ s m o ."
+    ]
+  },
+  {
+    "id": "fin_04",
+    "cat": "final_c",
+    "text": "Il mange des chips gratis dans le cockpit.",
+    "expect": [
+      "ʃ i p s <sp>",
+      "ɡ ʁ a t i s <sp>",
+      "k ɔ k p i t ."
+    ],
+    "forbid": [
+      "ʃ i p <sp>",
+      "ɡ ʁ a t i <sp>",
+      "k ɔ k p i ."
+    ]
+  },
+  {
+    "id": "fin_05",
+    "cat": "final_c",
+    "text": "Ses biceps travaillent grâce au surf.",
+    "expect": [
+      "b i s ɛ p s <sp>",
+      "s œ ʁ f ."
+    ],
+    "forbid": [
+      "b i s ɛ p <sp>",
+      "s œ ʁ ."
+    ]
+  },
+  {
+    "id": "fin_06",
+    "cat": "final_c",
+    "text": "Un panneau sur le pancréas et le cannabis.",
+    "expect": [
+      "p ɑ̃ k ʁ e a s <sp>",
+      "k a n a b i s ."
+    ],
+    "forbid": [
+      "p ɑ̃ k ʁ e a <sp>",
+      "k a n a b i ."
+    ]
+  },
+  {
+    "id": "fin_07",
+    "cat": "final_c",
+    "text": "Les moments vécus par ces tribus avec leurs écus.",
+    "expect": [
+      "v e k y <sp>",
+      "t ʁ i b y <sp>",
+      "e k y ."
+    ],
+    "forbid": [
+      "t ʁ i b y s",
+      "v e k y s",
+      "e k y s"
+    ]
+  },
+  {
+    "id": "fin_08",
+    "cat": "final_c",
+    "text": "La perdrix passe près du crucifix.",
+    "expect": [
+      "p ɛ ʁ d ʁ i <sp>",
+      "k ʁ y s i f i ."
+    ],
+    "forbid": [
+      "p ɛ ʁ d ʁ i k s",
+      "k ʁ y s i f i k s"
+    ]
+  },
+  {
+    "id": "fin_09",
+    "cat": "final_c",
+    "text": "Il se plaignit puis il convainc le jury.",
+    "expect": [
+      "p l ɛ ɲ i <sp>",
+      "k ɔ̃ v ɛ̃ <sp>",
+      "ʒ y ʁ i ."
+    ],
+    "forbid": [
+      "p l ɛ ɲ <sp>",
+      "k ɔ̃ v ɛ̃ k",
+      "ʒ œ ʁ i"
+    ]
+  },
+  {
+    "id": "fin_10",
+    "cat": "final_c",
+    "text": "Un dossier en suspens sur le pacs et les ultras.",
+    "expect": [
+      "s y s p ɑ̃ <sp>",
+      "p a k s <sp>",
+      "y l t ʁ a ."
+    ],
+    "forbid": [
+      "s y s p ɛ n s",
+      "p a k <sp>",
+      "y l t ʁ a ɛ s"
+    ]
+  },
+  {
+    "id": "rule_01",
+    "cat": "prefix_s",
+    "text": "Cet écosystème est protégé après la présélection.",
+    "expect": [
+      "s i s t ɛ m",
+      "p ʁ e s e l ɛ k s j ɔ̃"
+    ],
+    "forbid": [
+      "z i s t ɛ m",
+      "p ʁ e z e l"
+    ]
+  },
+  {
+    "id": "rule_02",
+    "cat": "prefix_s",
+    "text": "La déségrégation et les droits des homosexuels.",
+    "expect": [
+      "d e s e ɡ ʁ e",
+      "s ɛ k s y ɛ l"
+    ],
+    "forbid": [
+      "d e z e ɡ ʁ e",
+      "z ɛ k s y ɛ l"
+    ]
+  },
+  {
+    "id": "rule_03",
+    "cat": "ti_s",
+    "text": "Cette prophétie et ces acrobaties sont des idioties.",
+    "expect": [
+      "f e s i",
+      "b a s i",
+      "i d j o s i"
+    ],
+    "forbid": [
+      "f e t i",
+      "b a t i",
+      "i d j o t i"
+    ]
+  },
+  {
+    "id": "rule_04",
+    "cat": "ti_verb",
+    "text": "Nous profitions du soleil et nous chuchotions.",
+    "expect": [
+      "f i t j ɔ̃",
+      "ʃ o t j ɔ̃"
+    ],
+    "forbid": [
+      "f i s j ɔ̃",
+      "ʃ o s j ɔ̃"
+    ]
+  },
+  {
+    "id": "rule_05",
+    "cat": "gn_ch_qu",
+    "text": "Un magnum de champagne et une trachéotomie.",
+    "expect": [
+      "m a ɡ n ɔ m",
+      "t ʁ a k e"
+    ],
+    "forbid": [
+      "m a ɲ ɔ m",
+      "t ʁ a ʃ e"
+    ]
+  },
+  {
+    "id": "rule_06",
+    "cat": "qu_kw",
+    "text": "Un séquoia géant et la péréquation du quantum.",
+    "expect": [
+      "k o j a",
+      "k w a s j ɔ̃",
+      "k w ɑ̃ t ɔ m"
+    ],
+    "forbid": [
+      "k w a a",
+      "k a s j ɔ̃",
+      "k ɑ̃ t ɔ m"
+    ]
+  },
+  {
+    "id": "rule_07",
+    "cat": "silent_g_p",
+    "text": "Avec doigté, il évite la sangsue et joue du hautbois.",
+    "expect": [
+      "d w a t e",
+      "s ɑ̃ s y",
+      "o b w a"
+    ],
+    "forbid": [
+      "d w a ɡ t",
+      "s ɑ̃ ɡ s",
+      "o t b w a"
+    ]
+  },
+  {
+    "id": "rule_08",
+    "cat": "espeak_en",
+    "text": "Les lipides des bipèdes et les emprunts bancaires.",
+    "expect": [
+      "l i p i d",
+      "b i p ɛ d",
+      "ɑ̃ p ʁ œ̃"
+    ],
+    "forbid": [
+      "l i p a j d",
+      "b a j p i d",
+      "ɛ m p ʁ œ n t"
+    ]
+  },
+  {
+    "id": "misc_01",
+    "cat": "loanword",
+    "text": "On partage une pizza avec du bacon ?",
+    "expect": [
+      "p i d z a",
+      "b e k"
+    ],
+    "forbid": [
+      "p i t s a",
+      "b a k ɔ̃"
+    ]
+  },
+  {
+    "id": "misc_02",
+    "cat": "loanword",
+    "text": "Ce footballeur joue au poker comme un gentleman.",
+    "expect": [
+      "b ɔ l œ ʁ",
+      "k ɛ ʁ",
+      "d ʒ ɛ n t l"
+    ],
+    "forbid": [
+      "b a l œ <sp>",
+      "p o k ə",
+      "ʒ ɑ̃ t l m ɑ̃"
+    ]
+  },
+  {
+    "id": "misc_03",
+    "cat": "loanword",
+    "text": "Il porte un jean et un imper devant le western.",
+    "expect": [
+      "ɛ̃ p ɛ ʁ",
+      "w ɛ s t ɛ ʁ n"
+    ],
+    "forbid": [
+      "ɛ̃ p e",
+      "w ɛ s t ə n"
+    ]
+  },
+  {
+    "id": "misc_04",
+    "cat": "loanword",
+    "text": "La baby-sitter regarde le joker et le tennisman.",
+    "expect": [
+      "s i t œ ʁ",
+      "ʒ o k ɛ ʁ",
+      "t e n i s m a n"
+    ],
+    "forbid": [
+      "s i t e",
+      "d ʒ o k ə",
+      "t ɛ n i s m ɑ̃"
+    ]
+  },
+  {
+    "id": "misc_05",
+    "cat": "loanword",
+    "text": "Un crescendo dans le transept de l'église.",
+    "expect": [
+      "k ʁ e ʃ ɛ n d o",
+      "t ʁ ɑ̃ s ɛ p t"
+    ],
+    "forbid": [
+      "k ʁ ɛ s ɑ̃ d o",
+      "t ʁ ɑ̃ s ɛ t"
+    ]
+  },
+  {
+    "id": "misc_06",
+    "cat": "fr_en_verb",
+    "text": "Nous renversons la table et nous conversons en blaguant.",
+    "expect": [
+      "ʁ ɑ̃ v ɛ ʁ s ɔ̃",
+      "k ɔ̃ v ɛ ʁ s ɔ̃",
+      "b l a ɡ ɑ̃"
+    ],
+    "forbid": [
+      "s ə n z",
+      "b l a ɡ w a"
+    ]
+  },
+  {
+    "id": "misc_07",
+    "cat": "fr_basic",
+    "text": "Papy va bronzer avant-hier dans son bienheureux jardin.",
+    "expect": [
+      "p a p i",
+      "b ʁ ɔ̃ z e",
+      "a v ɑ̃ t j ɛ ʁ",
+      "b j ɛ̃ n ø ʁ ø"
+    ],
+    "forbid": [
+      "p e j p i",
+      "b ʁ ɔ̃ z e ʁ",
+      "a v ɑ̃ j ɛ ʁ"
+    ]
+  },
+  {
+    "id": "misc_08",
+    "cat": "fr_basic",
+    "text": "Au dix-neuvième siècle, ce placebo est un cobaye.",
+    "expect": [
+      "d i z n œ v j ɛ m",
+      "p l a s e b o",
+      "b a j"
+    ],
+    "forbid": [
+      "d i n ø v",
+      "p l a s b o",
+      "k o b ɛ j"
+    ]
+  },
+  {
+    "id": "misc_09",
+    "cat": "fr_basic",
+    "text": "Un viking flemmard mange de la mayonnaise et du shampooing.",
+    "expect": [
+      "v i k i ŋ",
+      "f l ɛ m a ʁ",
+      "m a j",
+      "ʃ ɑ̃ p w ɛ̃"
+    ],
+    "forbid": [
+      "v a j k i ŋ",
+      "f l ɑ̃ m a ʁ",
+      "m ɛ j ɔ",
+      "p ɔ w ɛ̃ ɡ"
+    ]
+  },
+  {
+    "id": "misc_10",
+    "cat": "fr_basic",
+    "text": "La crème chantilly, le rallye et l'arctique.",
+    "expect": [
+      "ʃ ɑ̃ t i j i",
+      "ʁ a l i",
+      "a ʁ k t i k"
+    ],
+    "forbid": [
+      "t ʃ a n t ə l i",
+      "ʁ a l a j",
+      "a ʁ t i k"
+    ]
+  },
+  {
+    "id": "misc_11",
+    "cat": "fr_basic",
+    "text": "Le geyser, le polyester et le cathéter.",
+    "expect": [
+      "z ɛ ʁ",
+      "s t ɛ ʁ",
+      "t e t ɛ ʁ"
+    ],
+    "forbid": [
+      "ʒ i z e",
+      "s t e",
+      "t e t e"
+    ]
+  },
+  {
+    "id": "misc_12",
+    "cat": "fr_basic",
+    "text": "Les maghrébins ont une solennité insipide.",
+    "expect": [
+      "m a ɡ ʁ e b ɛ̃",
+      "l a n i t e",
+      "ɛ̃ s i p i d"
+    ],
+    "forbid": [
+      "ɡ ʁ e j b",
+      "l ɛ n i t e",
+      "p a j d"
+    ]
+  },
+  {
+    "id": "misc_13",
+    "cat": "post_v4",
+    "text": "L'IA progresse vite, surtout l'IA locale.",
+    "expect": [
+      "i a"
+    ],
+    "forbid": [
+      "j a"
+    ]
+  },
+  {
+    "id": "misc_14",
+    "cat": "post_v4",
+    "text": "IA",
+    "expect": [
+      "i a"
+    ],
+    "forbid": [
+      "j a"
+    ]
+  },
+  {
+    "id": "misc_15",
+    "cat": "post_v4",
+    "text": "Le manager écrit à dpo@entreprise.fr.",
+    "expect": [
+      "m a n a d ʒ œ ʁ",
+      "p w ɛ̃ <sp> ɛ f ɛ ʁ"
+    ],
+    "forbid": [
+      "m a n a d ʒ œ e",
+      "ɛ ɛ f ɛ ʁ"
+    ]
+  },
+  {
+    "id": "misc_16",
+    "cat": "all_caps",
+    "text": "UN PRODUIT HAUT DE GAMME POUR TOUS.",
+    "expect": [
+      "p ʁ",
+      "d y i",
+      "d ə",
+      "ɡ a m"
+    ],
+    "forbid": [
+      "p ɛ ʁ o d",
+      "ɛ m ə"
+    ]
+  },
+  {
+    "id": "v42_01",
+    "cat": "liaison_vowel_patch",
+    "text": "Un algorithme authentique et des algorithmes ouverts.",
+    "expect": [
+      "œ̃ n <sp> a l ɡ o ʁ i t m",
+      "d e z <sp> a l ɡ o ʁ i t m"
+    ],
+    "forbid": [
+      "œ̃ <sp> a l ɡ o ʁ i t m",
+      "d e <sp> a l ɡ o ʁ i t m"
+    ]
+  },
+  {
+    "id": "v42_02",
+    "cat": "french_loan",
+    "text": "Le modèle tourne en pur JavaScript.",
+    "expect": [
+      "ʒ a v a s k ʁ i p t"
+    ],
+    "forbid": [
+      "d ʒ a v a"
+    ]
+  },
+  {
+    "id": "v42_03",
+    "cat": "french_loan",
+    "text": "Elle partage des brownies chauds.",
+    "expect": [
+      "b ʁ o n i"
+    ],
+    "forbid": [
+      "b ʁ a w n i"
+    ]
+  },
+  {
+    "id": "v42_04",
+    "cat": "no_double_sz",
+    "text": "L'Albatros est un oiseau magnifique.",
+    "expect": [
+      "a l b a t ʁ o s <sp>"
+    ],
+    "forbid": [
+      "a l b a t ʁ o s z"
+    ]
+  }
+]

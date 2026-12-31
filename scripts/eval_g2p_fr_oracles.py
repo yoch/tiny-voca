@@ -270,6 +270,9 @@ def run_js_gguf_parity_and_wavs(
     with tempfile.TemporaryDirectory() as tmp:
         td = Path(tmp)
         (td / "package.json").write_text('{"type":"module"}', encoding="utf-8")
+        shutil.copy2(ROOT / "js/kernels.js", td / "kernels.js")
+        shutil.copy2(ROOT / "js/simd.js", td / "simd.js")
+        shutil.copy2(ROOT / "js/tiny-voca-simd.wasm", td / "tiny-voca-simd.wasm")
         shutil.copy2(ROOT / "js/tiny-voca.js", td / "tiny-voca.js")
         shutil.copy2(ROOT / "js/g2p_fr.js", td / "g2p_fr.js")
         shutil.copy2(ROOT / "js/text.js", td / "text.js")

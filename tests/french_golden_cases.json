@@ -829,10 +829,10 @@
         "ɑ̃ ʒ e <sp> o ʒ u ʁ d y i",
         "ɔ ʁ <sp> ø ʁ ɔ p",
         "ɔ ʁ d œ v ʁ",
-        "ɔ ʁ z <sp> œ v ʁ",
+        "ɔ ʁ <sp> œ v ʁ",
         "ʁ u <sp> e <sp> b u k l e"
       ],
-      "forbid_ipa": ["ʁ u z <sp> a", "d y b w a z", "ɑ̃ ʒ e z", "ɔ ʁ z <sp> ø ʁ ɔ p"]
+      "forbid_ipa": ["ʁ u z <sp> a", "d y b w a z", "ɑ̃ ʒ e z", "ɔ ʁ z <sp> ø ʁ ɔ p", "ɔ ʁ z <sp> œ v ʁ"]
     },
     {
       "id": "rules_v4_presque_quelque_prevocalic_schwa",

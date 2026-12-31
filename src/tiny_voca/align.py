@@ -31,29 +31,60 @@ scratch on these labels.
 
 from dataclasses import dataclass
 import math
+import re
+import unicodedata
 import numpy as np
 
-from .text import PHONE_SET, PUNCTUATION, SP, UNK, VOICELESS, VOWEL_SET
+from .text import PHONE_SET, PUNCTUATION, SP, SYMBOL_TO_ID, UNK, VOICELESS, VOWEL_SET, Phonemized
 
 ALIGNER_MODEL = "facebook/wav2vec2-lv-60-espeak-cv-ft"
 ALIGNER_RATE = 16000
 ALIGNER_STRIDE = 320          # samples at 16 kHz: 20 ms
 ALIGNER_CENTER = 200          # a frame's centre: 12.5 ms after its start
-ALIGNMENT_VERSION = 2
+ALIGNMENT_VERSION = 4
 PAUSING = (",", ".", "?", "!", ";", ":", "—", "…")
 # Every inventory phone is a label of the recogniser (checked when it loads);
 # only the unknown-phone token needs a stand-in.
 ALIGNER_LABEL_FALLBACK = {UNK: "<unk>"}
+
+# French silent-liaison orthographic endings for acoustic optional-liaison verification (B3).
+_LIAISON_ORTH_ENDINGS = {
+    "z": ("s", "x", "z"),
+    "t": ("t", "d"),
+    "n": ("n",),
+    "ʁ": ("er",),
+    "p": ("p",),
+}
+# Mandatory French liaison triggers (determiners, subject clitics, short prepositions,
+# small numerals) that must NEVER be pruned even if a single clip is noisy.
+_OBLIGATORY_LIAISON_WORDS = frozenset({
+    "les", "des", "ces", "mes", "tes", "ses", "nos", "vos", "leurs", "aux",
+    "un", "aucun", "mon", "ton", "son", "en", "on", "nous", "vous", "ils", "elles",
+    "dans", "chez", "sans", "sous", "quand", "deux", "trois", "six", "dix",
+    "petit", "grand", "bon", "tout", "très", "quelques", "plusieurs",
+})
+_NASAL_VOWELS = frozenset({"ɑ̃", "ɛ̃", "ɔ̃", "œ̃"})
+_ORTH_WORD_RE = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿŒœ]+(?:['’-][A-Za-zÀ-ÖØ-öø-ÿŒœ]+)*")
+
+
+_STOP_PHONES = frozenset(("p", "t", "k", "b", "d", "ɡ", "tʃ", "dʒ"))
+_H00_RE = re.compile(r"\b\d+\s*(?:h\s*00(?:\s*min)?|:00)\b", re.IGNORECASE)
+_DEC_NUM_RE = re.compile(r"(?<!\d)\d+[.,]\d+(?![.,]\d)")
 
 
 @dataclass(frozen=True)
 class AlignmentSettings:
     onset_offset_seconds: float = -0.019   # phone onset relative to the start of its first emission frame
     min_pause_frames: int = 7              # ~75 ms of silence: less stays with the neighbouring phones (stop closures)
-    silence_below_peak_db: float = 45.0
+    min_punct_pause_frames: int = 4        # ~43 ms on explicit punctuation (unless followed by voiceless stop p/t/k)
+    silence_below_peak_db: float = 35.0
     silence_above_floor_db: float = 8.0
     silence_ceiling_below_peak_db: float = 30.0
     energy_window: int = 512
+    verify_optional_liaisons: bool = False
+    liaison_max_prob: float = 0.05
+    liaison_min_delta: float = 1.0
+    check_numeric_mismatch: bool = False
 
     def to_dict(self):
         return {"alignment_version": ALIGNMENT_VERSION, "aligner": ALIGNER_MODEL, **self.__dict__}
@@ -90,7 +121,7 @@ def ctc_viterbi(log_probs, labels, blank=0):
     path = np.empty(frames, dtype=np.int64)
     for t in range(frames - 1, -1, -1):
         path[t] = state
-        state -= back[t, state]
+        state -= int(back[t, state])
     return path
 
 
@@ -155,7 +186,102 @@ def pause_carrier(symbols, group):
     return group[0]
 
 
-def assemble(symbols, spans, frames, silent, hop, sample_rate, settings):
+def _best_pause_span(silent_mask, min_pause_frames, level_db=None, breath_ceiling_db=None, max_bridge=2):
+    """Find the best pause span ``(start, end_exclusive)`` inside a gap between two phones.
+
+    Requires at least one INDIVIDUAL contiguous silent run of ``>= min_pause_frames``
+    (so separate short dips like 2+2 or 3+3 can never sum into a fake pause). Adjacent
+    silent runs are merged across a brief blip (``<= max_bridge``) or quiet inhale ONLY
+    when the intervening frames stay below ``breath_ceiling_db`` (never loud speech).
+    """
+    n = len(silent_mask)
+    if n == 0 or not silent_mask.any():
+        return None
+    runs = []
+    i = 0
+    while i < n:
+        if silent_mask[i]:
+            j = i + 1
+            while j < n and silent_mask[j]:
+                j += 1
+            runs.append([i, j, j - i, j - i])  # [start, end, sil_total, max_single_run]
+            i = j
+        else:
+            i += 1
+    # Merge runs only across quiet non-speech frames (< breath_ceiling_db when level_db is known)
+    merged = [runs[0]]
+    for r in runs[1:]:
+        prev = merged[-1]
+        gap = r[0] - prev[1]
+        gap_quiet = (True if (level_db is None or breath_ceiling_db is None)
+                     else bool(np.all(level_db[prev[1]:r[0]] < breath_ceiling_db)))
+        can_bridge = (gap <= max_bridge and gap_quiet) or (
+            level_db is not None and breath_ceiling_db is not None
+            and prev[2] >= 3 and r[2] >= 3 and gap_quiet
+        )
+        if can_bridge:
+            prev[1] = r[1]
+            prev[2] += r[2]
+            prev[3] = max(prev[3], r[3])
+        else:
+            merged.append(r)
+    valid = [r for r in merged if r[3] >= min_pause_frames]
+    if not valid:
+        return None
+    best = max(valid, key=lambda r: (r[2], r[1] - r[0]))
+    return best[0], best[1]
+
+
+def _edge_silent_length(silent_mask, min_pause_frames, from_end=False, level_db=None, breath_ceiling_db=None, max_bridge=2):
+    """Leading (or trailing if ``from_end``) silence length for BOS/EOS.
+
+    Walks from the clip boundary bridging brief blips (``<= max_bridge``) or quiet exhales
+    below ``breath_ceiling_db``, and also captures a genuine ``>= min_pause_frames`` silent
+    run separated from the clip boundary only by a quiet exhale/room-tone breath (never
+    swallowing loud speech).
+    """
+    seq = silent_mask[::-1] if from_end else silent_mask
+    lvl = level_db[::-1] if (level_db is not None and from_end) else level_db
+    n = len(seq)
+    if n == 0 or not seq.any():
+        return 0
+    pos = 0
+    # Start walking from frame 0 if frame 0 is silent, or if there is a >= min_pause_frames
+    # silent run separated from frame 0 strictly by quiet breath (< breath_ceiling_db).
+    if not seq[0]:
+        if lvl is None or breath_ceiling_db is None:
+            return 0
+        span = _best_pause_span(seq, min_pause_frames, level_db=lvl, breath_ceiling_db=breath_ceiling_db, max_bridge=max_bridge)
+        if span is None or not bool(np.all(lvl[:span[0]] < breath_ceiling_db)):
+            return 0
+        pos = span[1]
+    while pos < n:
+        while pos < n and seq[pos]:
+            pos += 1
+        if pos >= n:
+            break
+        # Find next silent run
+        nxt = pos
+        while nxt < n and not seq[nxt]:
+            nxt += 1
+        if nxt >= n:
+            break
+        gap = nxt - pos
+        run_end = nxt
+        while run_end < n and seq[run_end]:
+            run_end += 1
+        if gap <= max_bridge:
+            pos = run_end
+        elif (lvl is not None and breath_ceiling_db is not None
+              and (run_end - nxt) >= 3
+              and bool(np.all(lvl[pos:nxt] < breath_ceiling_db))):
+            pos = run_end
+        else:
+            break
+    return pos
+
+
+def assemble(symbols, spans, frames, silent, hop, sample_rate, settings, level_db=None):
     """Durations in acoustic frames for every token (sums to ``frames``).
 
     Acoustic frame i is centred on sample ``i * hop`` (the convention of the
@@ -182,25 +308,43 @@ def assemble(symbols, spans, frames, silent, hop, sample_rate, settings):
     bounds = np.append(starts, frames)
     for k in range(count):
         token[bounds[k]:bounds[k + 1]] = phones[k]
-    # A pause runs from the first to the last silent frame between two protected
-    # frames. Whatever lies between them (a breath, a stop release) is not part
-    # of either phone's steady sound and stays with the pause.
-    quiet = np.flatnonzero(silent[:keep[0]])
-    if quiet.size:                                      # leading silence -> BOS
-        token[:quiet[-1] + 1] = 0
-    quiet = np.flatnonzero(silent[keep[-1] + 1:]) + keep[-1] + 1
-    if quiet.size:                                      # trailing silence -> EOS
-        token[quiet[0]:] = len(symbols) - 1
-    for k in range(count - 1):                          # interior pauses -> pause-capable token
+    breath_ceiling = float(np.percentile(level_db, 95)) - 18.0 if level_db is not None else None
+    # Leading/trailing silence -> BOS / EOS (bridges quiet breaths, never swallows loud speech).
+    lead = _edge_silent_length(
+        silent[:keep[0]], settings.min_pause_frames, from_end=False,
+        level_db=level_db[:keep[0]] if level_db is not None else None,
+        breath_ceiling_db=breath_ceiling,
+    )
+    if lead:
+        token[:lead] = 0
+    trail = _edge_silent_length(
+        silent[keep[-1] + 1:], settings.min_pause_frames, from_end=True,
+        level_db=level_db[keep[-1] + 1:] if level_db is not None else None,
+        breath_ceiling_db=breath_ceiling,
+    )
+    if trail:
+        token[frames - trail:] = len(symbols) - 1
+    # Interior pauses: contiguous silent run >= min_pause (merging across quiet inhales).
+    # Explicit punctuation (, . ? ! ; : — …) allows a shorter micro-pause (min_punct_pause_frames)
+    # EXCEPT immediately before any stop consonant (p/t/k/b/d/ɡ), whose closure can last 4-6 frames.
+    for k in range(count - 1):
         left, right = phones[k], phones[k + 1]
         if right == left + 1:
             continue
-        quiet = np.flatnonzero(silent[keep[k] + 1:keep[k + 1]]) + keep[k] + 1
-        if quiet.size < settings.min_pause_frames:
+        carrier = pause_carrier(symbols, range(left + 1, right))
+        min_req = (settings.min_punct_pause_frames
+                   if (symbols[carrier] in PAUSING and symbols[right] not in _STOP_PHONES)
+                   else settings.min_pause_frames)
+        region = silent[keep[k] + 1:keep[k + 1]]
+        reg_lvl = level_db[keep[k] + 1:keep[k + 1]] if level_db is not None else None
+        span = _best_pause_span(region, min_req, level_db=reg_lvl, breath_ceiling_db=breath_ceiling)
+        if span is None:
             continue
-        token[keep[k] + 1:quiet[0]] = left
-        token[quiet[0]:quiet[-1] + 1] = pause_carrier(symbols, range(left + 1, right))
-        token[quiet[-1] + 1:keep[k + 1]] = right
+        p_start = keep[k] + 1 + span[0]
+        p_end = keep[k] + 1 + span[1]
+        token[keep[k] + 1:p_start] = left
+        token[p_start:p_end] = carrier
+        token[p_end:keep[k + 1]] = right
     if np.any(np.diff(token) < 0):
         raise ValueError("alignment is not monotonic")
     durations = np.bincount(token, minlength=len(symbols)).astype(np.int64)
@@ -209,7 +353,205 @@ def assemble(symbols, spans, frames, silent, hop, sample_rate, settings):
     return durations
 
 
-def quality(symbols, durations, spans, log_probs, labels, voiced, level_db, hop, sample_rate):
+def ctc_alignment_score(log_probs, labels, blank=0):
+    """Best CTC Viterbi path log-likelihood score for ``labels``."""
+    count = len(labels)
+    if count < 1:
+        raise ValueError("no labels to align")
+    repeats = sum(1 for a, b in zip(labels[:-1], labels[1:]) if a == b)
+    if log_probs.shape[0] < count + repeats:
+        raise ValueError("audio is too short for this phoneme sequence")
+    try:
+        import torch
+        from torchaudio.functional import forced_align
+        _, scores = forced_align(
+            torch.from_numpy(np.ascontiguousarray(log_probs, dtype=np.float32))[None],
+            torch.tensor([list(labels)], dtype=torch.long),
+            blank=blank,
+        )
+        return float(scores.sum().item())
+    except ImportError:
+        states = ctc_viterbi(log_probs, np.asarray(labels), blank)
+        ext = np.full(2 * count + 1, blank, dtype=np.int64)
+        ext[1::2] = labels
+        return float(log_probs[np.arange(len(states)), ext[states]].sum())
+
+
+def prune_unpronounced_optional_liaisons(phonemized, norm_text, log_probs, recognizer, isolated_phones_fn,
+                                         max_prob=0.05, min_delta=1.0):
+    """Drop optional liaison consonants that lack acoustic evidence in ``log_probs``.
+
+    Four-layer fail-closed safety guard guarantees zero lexical consonants and zero
+    mandatory liaisons (e.g. ``phrase``, ``douze``, ``gaz``, ``les amis``) can ever drop:
+      1. Phonotactic boundary: ``c in {z,t,n,ʁ,p}`` at end of a multi-phone word
+         immediately before ``<sp>`` + vowel, with stress 0.
+      2. Lexical & grammatical guard: exact 1-to-1 word count match, word not in
+         ``_OBLIGATORY_LIAISON_WORDS``, word ends in a French silent liaison spelling.
+      3. Isolated-G2P phone-stem verification (fail-closed): ``isolated_phones_fn(word)``
+         must return a non-empty phone tuple NOT ending in ``c`` whose stem matches the
+         candidate phone-word without ``c`` (preventing equal-length boundary shifts).
+      4. Acoustic CTC proof: aligned posterior ``p_tok < max_prob`` AND dropping
+         ``c`` improves best CTC Viterbi score by ``> min_delta`` nats.
+    """
+    symbols = list(phonemized.symbols)
+    ids = list(phonemized.ids)
+    stress = list(phonemized.stress)
+
+    # Map each phone-word to its symbol index range (contiguous PHONE_SET / UNK runs).
+    pwords = []
+    start = None
+    for idx, sym in enumerate(symbols):
+        if sym in PHONE_SET or sym == UNK:
+            if start is None:
+                start = idx
+        else:
+            if start is not None:
+                pwords.append((start, idx))  # [start, end)
+                start = None
+    if start is not None:
+        pwords.append((start, len(symbols)))
+
+    orth_words = _ORTH_WORD_RE.findall(norm_text or "")
+    if len(orth_words) != len(pwords):
+        return phonemized, []
+
+    # Collect candidate symbol indices (from right to left so popping preserves earlier indices).
+    candidates = []
+    for w_idx, (w_start, w_end) in enumerate(pwords):
+        if w_end - w_start < 2:
+            continue
+        last_idx = w_end - 1
+        c = symbols[last_idx]
+        if c not in _LIAISON_ORTH_ENDINGS:
+            continue
+        if stress[last_idx] != 0:
+            continue
+        if last_idx + 2 >= len(symbols) or symbols[last_idx + 1] != SP or symbols[last_idx + 2] not in VOWEL_SET:
+            continue
+        orth = orth_words[w_idx].lower()
+        if orth in _OBLIGATORY_LIAISON_WORDS:
+            continue
+        if not orth.endswith(_LIAISON_ORTH_ENDINGS[c]):
+            continue
+        iso = isolated_phones_fn(orth)
+        if not iso:
+            continue  # Fail closed if isolated G2P errored or produced no phones
+        if isinstance(iso, str):
+            iso = (iso,)
+        if iso[-1] == c:
+            continue  # Lexical final consonant -> protected
+        w_stem = tuple(symbols[w_start:last_idx])
+        # Verify the phone-word stem matches isolated pronunciation (guards against misaligned word boundaries)
+        stem_ok = (w_stem == tuple(iso))
+        if not stem_ok and c == "n" and len(w_stem) == len(iso) and w_stem[:-1] == tuple(iso[:-1]) and iso[-1] in _NASAL_VOWELS:
+            stem_ok = True  # Denasalization before n-liaison (e.g. bon -> b ɔ n vs b ɔ̃)
+        if not stem_ok:
+            continue
+        candidates.append((last_idx, orth, c))
+
+    if not candidates:
+        return phonemized, []
+
+    dropped = []
+    for sym_idx, orth, c in reversed(candidates):
+        phone_positions = [i for i, s in enumerate(symbols) if s in PHONE_SET or s == UNK]
+        labels = [recognizer.label(symbols[i]) for i in phone_positions]
+        try:
+            k = phone_positions.index(sym_idx)
+            spans = token_spans(log_probs, labels, recognizer.blank)
+            a, b = spans[k]
+            p_tok = float(np.exp(log_probs[a:b + 1, labels[k]]).mean())
+            if p_tok >= max_prob:
+                continue
+            base_score = ctc_alignment_score(log_probs, labels, recognizer.blank)
+            no_score = ctc_alignment_score(log_probs, labels[:k] + labels[k + 1:], recognizer.blank)
+            delta = no_score - base_score
+        except ValueError:
+            continue
+        if delta > min_delta:
+            symbols.pop(sym_idx)
+            ids.pop(sym_idx)
+            stress.pop(sym_idx)
+            dropped.append({"word": orth, "phone": c, "p_tok": round(p_tok, 4), "delta": round(delta, 2)})
+
+    if not dropped:
+        return phonemized, []
+    dropped.reverse()
+    updated = Phonemized(tuple(symbols), tuple(ids), tuple(stress), phonemized.unknown)
+    return updated, dropped
+
+
+def detect_numeric_audio_mismatch(raw_text, symbols, log_probs, recognizer, min_delta=5.0, min_mean_prob=0.50):
+    """Detect known teacher-TTS vs French Micro-TN pronunciation mismatches (B7) using
+    the already-computed CTC ``log_probs``:
+      - ``XXh00`` / ``XX:00`` spoken as ``... heures zéro`` while Micro-TN emits ``... heures``
+      - decimal ``X,Y`` / ``X.Y`` spoken as ``... point ...`` while Micro-TN emits ``... virgule ...``
+    Requires BOTH a strong CTC gain (``> min_delta`` nats) AND positive acoustic posterior
+    evidence (``mean_prob >= min_mean_prob``, ``min_prob >= 0.10``) on the substituted phones,
+    and restricts ``œ ʁ`` to standalone word boundaries so words like ``cœur``/``fleur`` never match.
+    """
+    if not raw_text:
+        return None
+    norm_raw = unicodedata.normalize("NFKC", raw_text)
+    check_h00 = bool(_H00_RE.search(norm_raw))
+    check_dec = bool(_DEC_NUM_RE.search(norm_raw))
+    if not (check_h00 or check_dec):
+        return None
+    phone_pos = [idx for idx, s in enumerate(symbols) if s in PHONE_SET or s == UNK]
+    ph = [symbols[idx] for idx in phone_pos]
+    base_labels = [recognizer.label(s) for s in ph]
+    try:
+        base_score = ctc_alignment_score(log_probs, base_labels, recognizer.blank)
+    except ValueError:
+        return None
+
+    def _has_strong_evidence(alt_labels, insert_start, insert_len):
+        if ctc_alignment_score(log_probs, alt_labels, recognizer.blank) - base_score <= min_delta:
+            return False
+        spans = token_spans(log_probs, alt_labels, recognizer.blank)
+        probs = [float(np.exp(log_probs[a:b + 1, lbl]).mean())
+                 for (a, b), lbl in zip(spans[insert_start:insert_start + insert_len],
+                                        alt_labels[insert_start:insert_start + insert_len])]
+        return bool(probs) and float(np.mean(probs)) >= min_mean_prob and min(probs) >= 0.10
+
+    if check_h00:
+        zero_lbls = [recognizer.label(x) for x in ("z", "e", "ʁ", "o")]
+        for i in range(len(ph) - 1, 0, -1):
+            if ph[i - 1] == "œ" and ph[i] == "ʁ":
+                # Standalone word "heure(s)" only: non-phone (and non-<unk>) boundary on both sides
+                s_start, s_end = phone_pos[i - 1], phone_pos[i]
+                left_is_bound = (s_start == 0 or (symbols[s_start - 1] not in PHONE_SET and symbols[s_start - 1] != UNK))
+                right_is_bound = (s_end + 1 >= len(symbols) or (symbols[s_end + 1] not in PHONE_SET and symbols[s_end + 1] != UNK))
+                if not (left_is_bound and right_is_bound and s_end == s_start + 1):
+                    continue
+                alt = base_labels[:i + 1] + zero_lbls + base_labels[i + 1:]
+                try:
+                    if _has_strong_evidence(alt, i + 1, len(zero_lbls)):
+                        return "h00_zero"
+                except ValueError:
+                    pass
+    if check_dec:
+        virg = ["v", "i", "ʁ", "ɡ", "y", "l"]
+        point_lbls = [recognizer.label(x) for x in ("p", "w", "ɛ̃")]
+        lv = len(virg)
+        for i in range(len(ph) - lv, -1, -1):
+            if ph[i:i + lv] == virg:
+                s_start, s_end = phone_pos[i], phone_pos[i + lv - 1]
+                left_is_bound = (s_start == 0 or (symbols[s_start - 1] not in PHONE_SET and symbols[s_start - 1] != UNK))
+                right_is_bound = (s_end + 1 >= len(symbols) or (symbols[s_end + 1] not in PHONE_SET and symbols[s_end + 1] != UNK))
+                if not (left_is_bound and right_is_bound and s_end - s_start + 1 == lv):
+                    continue
+                alt = base_labels[:i] + point_lbls + base_labels[i + lv:]
+                try:
+                    if _has_strong_evidence(alt, i, len(point_lbls)):
+                        return "decimal_point"
+                except ValueError:
+                    pass
+    return None
+
+
+def quality(symbols, durations, spans, log_probs, labels, voiced, level_db, hop, sample_rate,
+            wave=None, silent=None):
     """Label-free checks of one alignment against the recording itself."""
     durations = np.asarray(durations)
     ends = np.cumsum(durations)
@@ -230,7 +572,15 @@ def quality(symbols, durations, spans, log_probs, labels, voiced, level_db, hop,
         if symbol not in PHONE_SET and symbol != UNK:
             pause[start:end] = True
     speech_seconds = float((~pause).sum() * hop / sample_rate)
-    return {
+    tail_bunched = int(sum(int(d) <= 2 for d in phone_frames[-5:])) if len(phone_frames) >= 5 else 0
+    max_sp_pause = int(max((int(d) for s, d in zip(symbols, durations) if s == SP), default=0))
+    overlong_silent = 0
+    if silent is not None:
+        for symbol, start, end in zip(symbols, starts, ends):
+            if (symbol in PHONE_SET or symbol == UNK) and (end - start) >= 42:
+                if int(silent[start:end].sum()) >= 12:
+                    overlong_silent += 1
+    out = {
         "token_probability_mean": round(float(token_probability.mean()), 4),
         "weak_phone_fraction": round(float((token_probability < 0.1).mean()), 4),
         "max_phone_frames": int(phone_frames.max()),
@@ -239,12 +589,24 @@ def quality(symbols, durations, spans, log_probs, labels, voiced, level_db, hop,
         "pause_frames": int(pause.sum()),
         "leading_frames": int(durations[0]),
         "trailing_frames": int(durations[-1]),
+        "max_sp_pause_frames": max_sp_pause,
         "vowel_voiced": voiced_share(lambda s: s in VOWEL_SET),
         "voiceless_voiced": voiced_share(lambda s: s in VOICELESS),
         "pause_voiced": round(float(voiced[pause].mean()), 4) if pause.any() else None,
         "pause_level_db": round(float(level_db[pause].mean()), 1) if pause.any() else None,
         "speech_level_db": round(float(np.percentile(level_db[~pause], 95)), 1) if (~pause).any() else None,
+        "tail_bunched_phones": tail_bunched,
+        "overlong_silent_phones": overlong_silent,
     }
+    if wave is not None and len(wave):
+        arr = np.asarray(wave, dtype=np.float64)
+        n50 = min(len(arr), max(1, int(round(0.050 * sample_rate))))
+        n20 = min(len(arr), max(1, int(round(0.020 * sample_rate))))
+        n10 = min(len(arr), max(1, int(round(0.010 * sample_rate))))
+        out["tail_rms_50ms"] = round(float(np.sqrt(np.mean(arr[-n50:] ** 2))), 5)
+        out["tail_rms_20ms"] = round(float(np.sqrt(np.mean(arr[-n20:] ** 2))), 5)
+        out["tail_rms_10ms"] = round(float(np.sqrt(np.mean(arr[-n10:] ** 2))), 5)
+    return out
 
 
 class PhoneRecognizer:
@@ -258,7 +620,7 @@ class PhoneRecognizer:
         from transformers import Wav2Vec2ForCTC
         self.torch, self.device = torch, torch.device(device)
         self.model = Wav2Vec2ForCTC.from_pretrained(name, local_files_only=local_files_only).to(self.device).eval()
-        if self.device.type == "cuda":
+        if self.device.type in ("cuda", "mps"):
             self.model = self.model.half()
         vocabulary = Path(hf_hub_download(name, "vocab.json", local_files_only=local_files_only))
         self.vocabulary = json.loads(vocabulary.read_text(encoding="utf-8"))
@@ -284,18 +646,34 @@ class PhoneRecognizer:
             return self.model(values).logits[0].float().log_softmax(-1).cpu().numpy()
 
 
-def align_utterance(recognizer, phonemized, wave, voiced, config, settings):
-    """Return ``(durations, qc)`` for one recording or raise ``ValueError``."""
-    symbols = phonemized.symbols
+def align_utterance(recognizer, phonemized, wave, voiced, config, settings,
+                    norm_text=None, raw_text=None, isolated_ends_with=None, return_phonemized=False):
+    """Return ``(durations, qc)`` (or ``(durations, qc, phonemized, dropped)``) for one recording."""
     frames = len(wave) // config.hop
     if len(wave) != frames * config.hop or len(voiced) != frames:
         raise ValueError("waveform length must be frames * hop")
-    labels = [recognizer.label(s) for s in symbols if s in PHONE_SET or s == UNK]
     log_probs = recognizer.log_probs(wave, config.sample_rate)
+    dropped = []
+    if settings.verify_optional_liaisons and norm_text and isolated_ends_with is not None:
+        phonemized, dropped = prune_unpronounced_optional_liaisons(
+            phonemized, norm_text, log_probs, recognizer, isolated_ends_with,
+            max_prob=settings.liaison_max_prob, min_delta=settings.liaison_min_delta,
+        )
+    symbols = phonemized.symbols
+    labels = [recognizer.label(s) for s in symbols if s in PHONE_SET or s == UNK]
     spans = token_spans(log_probs, labels, recognizer.blank)
     level = frame_energy_db(wave, config.hop, settings.energy_window)
     silent, threshold = silence_mask(level, settings)
-    durations = assemble(symbols, spans, frames, silent, config.hop, config.sample_rate, settings)
-    qc = quality(symbols, durations, spans, log_probs, labels, np.asarray(voiced) > 0.5, level, config.hop, config.sample_rate)
+    durations = assemble(symbols, spans, frames, silent, config.hop, config.sample_rate, settings, level_db=level)
+    qc = quality(symbols, durations, spans, log_probs, labels, np.asarray(voiced) > 0.5, level, config.hop,
+                 config.sample_rate, wave=wave, silent=silent)
     qc["silence_threshold_db"] = round(threshold, 1)
+    if dropped:
+        qc["dropped_ghost_liaisons"] = dropped
+    if settings.check_numeric_mismatch and raw_text:
+        mismatch = detect_numeric_audio_mismatch(raw_text, symbols, log_probs, recognizer)
+        if mismatch:
+            qc["text_audio_mismatch"] = mismatch
+    if return_phonemized:
+        return durations.tolist(), qc, phonemized, dropped
     return durations.tolist(), qc

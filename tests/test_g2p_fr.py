@@ -24,6 +24,7 @@ from tiny_voca.g2p_fr import (
     CTC_VOCAB_SIZE,
     FrenchG2P,
     G2PConfig,
+    MICRO_TN_VERSION,
     PAIR_TO_CTC_ID,
     decode_ctc_greedy,
     encode_chars,
@@ -178,6 +179,8 @@ class TestFrenchG2PValidation(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             td = Path(tmp)
             (td / "package.json").write_text('{"type":"module"}', encoding="utf-8")
+            shutil.copy2(ROOT / "js/kernels.js", td / "kernels.js")
+            shutil.copy2(ROOT / "js/simd.js", td / "simd.js")
             shutil.copy2(ROOT / "js/tiny-voca.js", td / "tiny-voca.js")
             shutil.copy2(ROOT / "js/g2p_fr.js", td / "g2p_fr.js")
             (td / "cases.json").write_text(json.dumps(all_cases, ensure_ascii=False), encoding="utf-8")
@@ -485,6 +488,9 @@ console.log(JSON.stringify({
             export_g2p_gguf(g2p, merged_gguf, quantize_q8=True, merge_gguf=base_gguf, checkpoint_sha256="deadbeef")
 
             (tmp_dir / "package.json").write_text('{"type":"module"}', encoding="utf-8")
+            shutil.copy2(ROOT / "js/kernels.js", tmp_dir / "kernels.js")
+            shutil.copy2(ROOT / "js/simd.js", tmp_dir / "simd.js")
+            shutil.copy2(ROOT / "js/tiny-voca-simd.wasm", tmp_dir / "tiny-voca-simd.wasm")
             shutil.copy2(ROOT / "js/tiny-voca.js", tmp_dir / "tiny-voca.js")
             shutil.copy2(ROOT / "js/g2p_fr.js", tmp_dir / "g2p_fr.js")
             shutil.copy2(ROOT / "js/worker_fr.js", tmp_dir / "worker_fr.js")
@@ -548,7 +554,7 @@ console.log(JSON.stringify({{
             self.assertTrue(out["finite"])
             self.assertTrue(out["caughtUnpronounceable"])
             self.assertEqual(out["emojiLen"], len("Bonjour 😀 !"))
-            self.assertEqual(out["metaTnVer"], 5)
+            self.assertEqual(out["metaTnVer"], MICRO_TN_VERSION)
             self.assertEqual(out["metaFeVer"], 4)
             self.assertEqual(out["readyVoices"], ["F1", "M1", "GF2", "NM", "SW"])
             self.assertEqual(out["readyRate"], 24000)
@@ -715,6 +721,263 @@ console.log(JSON.stringify({{
         js_outs = json.loads(res.stdout)
         for (raw, _), py_s, js_s in zip(cases, py_outs, js_outs):
             self.assertEqual(js_s, py_s, f"JS/Python Micro-TN v5 mismatch for {raw!r}")
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_micro_tn_v6_all_caps_python_js_parity(self):
+        cases = [
+            ("UN PRODUIT HAUT DE GAMME.", "Un produit haut de gamme."),
+            ("URGENT : ACCÈS INTERDIT !", "Urgent : accès interdit !"),
+            ("L'IA LOCALE EN FRANCE ET AUX USA.", "L'IA locale en france et aux USA."),
+            ("LA SNCF ET LE TGV ROULENT À 300 KM/H.", "La SNCF et le TGV roulent à trois cents kilomètres par heure."),
+            ("PRIX : 50 EUR POUR 2 L À -5 °C.", "Prix : cinquante euros pour deux litres à moins cinq degrés Celsius."),
+            ("CHAPITRE IV : LE BILAN EST OK.", "Chapitre quatre : le bilan est OK."),
+            ("J'AI UN PROBLÈME AVEC LE CODE.", "J'ai un problème avec le code."),
+            ("SNCF", "SNCF"),
+            ("IA", "IA"),
+            ("API HTTPS", "API HTTPS"),
+            ("2 L", "deux litres"),
+            ("-5 °C", "moins cinq degrés Celsius"),
+            ("ÉCRIVEZ À M. DUPONT OU MME MARTIN.", "Écrivez à Monsieur dupont ou madame martin."),
+        ]
+        py_outs = [normalize_french_for_g2p(raw) for raw, _ in cases]
+        for (raw, expected), got in zip(cases, py_outs):
+            self.assertEqual(got, expected, raw)
+        js_code = (
+            'import { normalizeFrenchForG2P } from "./js/g2p_fr.js";\n'
+            f'const inputs = {json.dumps([raw for raw, _ in cases], ensure_ascii=False)};\n'
+            'console.log(JSON.stringify(inputs.map(normalizeFrenchForG2P)));\n'
+        )
+        res = subprocess.run(["node", "--input-type=module", "-e", js_code], cwd=ROOT, capture_output=True, text=True, check=True)
+        js_outs = json.loads(res.stdout)
+        for (raw, _), py_s, js_s in zip(cases, py_outs, js_outs):
+            self.assertEqual(js_s, py_s, f"JS/Python Micro-TN v6 mismatch for {raw!r}")
+
+    def test_v41_overrides_and_smart_liaison(self):
+        scripts_dir = str(ROOT / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        from g2p_fr_v4_data import (
+            CONSENSUS_BLOCKLIST,
+            V4TeacherResources,
+            apply_v4_teacher_patches,
+            load_v41_overrides,
+        )
+
+        ov = load_v41_overrides()
+        self.assertGreaterEqual(len(ov), 1000)
+        self.assertEqual(ov["authentique"], ("o", "t", "ɑ̃", "t", "i", "k"))
+        self.assertEqual(ov["testament"], ("t", "ɛ", "s", "t", "a", "m", "ɑ̃"))
+        self.assertEqual(ov["survolent"], ("s", "y", "ʁ", "v", "ɔ", "l"))
+        self.assertEqual(ov["ressens"], ("ʁ", "ə", "s", "ɑ̃"))
+        self.assertEqual(ov["pizza"], ("p", "i", "d", "z", "a"))
+        self.assertFalse(set(ov) & CONSENSUS_BLOCKLIST)
+
+        res = V4TeacherResources(consensus={}, h_aspire_words=[], h_aspire_re=re.compile(r"(?!x)x"), v41_overrides=ov)
+        # Bogus trailing /z/ before consonant/end-of-sentence MUST NOT be kept as liaison!
+        s1, _ = apply_v4_teacher_patches(
+            "Nous versons le lait.",
+            ["<bos>", "n", "u", "<sp>", "v", "ɛ", "ʁ", "s", "ɔ̃", "z", "<sp>", "l", "ə", "<sp>", "l", "ɛ", ".", "<eos>"],
+            [0] * 18,
+            res,
+        )
+        self.assertEqual(" ".join(s1[1:-1]), "n u <sp> v ɛ ʁ s ɔ̃ <sp> l ə <sp> l ɛ .")
+        # Genuine /z/ liaison before vowel-initial word IS preserved!
+        s2, _ = apply_v4_teacher_patches(
+            "Des tests authentiques arrivent.",
+            ["<bos>", "d", "e", "<sp>", "t", "ɛ", "s", "t", "<sp>", "ɔ", "s", "ə", "n", "t", "i", "k", "z", "<sp>", "a", "ʁ", "i", "v", ".", "<eos>"],
+            [0] * 24,
+            res,
+        )
+        self.assertEqual(" ".join(s2[1:-1]), "d e <sp> t ɛ s t <sp> o t ɑ̃ t i k z <sp> a ʁ i v .")
+
+    def test_v3_annotate_gate_and_safe_phonemize(self):
+        from tiny_voca import annotate
+        from unittest.mock import patch
+
+        limits = {
+            "max_weak_phone_fraction": 0.25, "min_token_probability": 0.5, "max_phone_frames": 70,
+            "min_vowel_voiced": 0.5, "min_phones_per_second": 4.0, "max_phones_per_second": 30.0,
+            "max_tokens": 5,
+        }
+        good_qc = {"weak_phone_fraction": 0.0, "token_probability_mean": 0.9, "max_phone_frames": 10,
+                   "vowel_voiced": 0.9, "phones_per_second": 12.0}
+        # Accepts valid 3-level rhythmic stress (0, 1, 2) within max_tokens
+        self.assertEqual(annotate.gate({"unknown": [], "tokens": [1, 2, 3, 4], "stress": [0, 2, 1, 0], "qc": good_qc}, limits), [])
+        # Rejects > max_tokens and out-of-range stress
+        reasons = annotate.gate({"unknown": [], "tokens": [1, 2, 3, 4, 5, 6], "stress": [0, 3, 1, 0, 0, 0], "qc": good_qc}, limits)
+        self.assertIn("too_many_tokens", reasons)
+        self.assertIn("invalid_stress", reasons)
+
+        # phonemize_texts records per-utterance errors cleanly instead of aborting batch
+        with tempfile.TemporaryDirectory() as td:
+            cache = Path(td) / "phonemes.jsonl"
+            rows = [
+                {"id": "ok", "text": "Bonjour.", "text_hash": annotate.text_key("Bonjour.")},
+                {"id": "bad", "text": "😀", "text_hash": annotate.text_key("😀")},
+            ]
+            fake_ph = annotate.Phonemized(("<bos>", "b", "<eos>"), (SYMBOL_TO_ID["<bos>"], SYMBOL_TO_ID["b"], SYMBOL_TO_ID["<eos>"]), (0, 1, 0), ())
+
+            def _mock_ph(t):
+                if t == "😀":
+                    raise NothingToPronounce()
+                return fake_ph
+
+            with patch.object(annotate, "phonemize", side_effect=_mock_ph), patch.object(annotate, "frontend", return_value="espeak"):
+                res = annotate.phonemize_texts(rows, cache, workers=2, log=lambda *_: None)
+            self.assertIsInstance(res[rows[0]["text_hash"]], annotate.Phonemized)
+            self.assertIsInstance(res[rows[1]["text_hash"]], str)
+            self.assertIn("NothingToPronounce", res[rows[1]["text_hash"]])
+            # Recovery preserves both valid and error records
+            with patch.object(annotate, "phonemize", side_effect=AssertionError("should come from cache")), \
+                 patch.object(annotate, "frontend", return_value="espeak"):
+                res2 = annotate.phonemize_texts(rows, cache, workers=2, log=lambda *_: None)
+            self.assertEqual(res2[rows[0]["text_hash"]].ids, fake_ph.ids)
+            self.assertIsInstance(res2[rows[1]["text_hash"]], str)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_v3_js_voice_integer_fit_and_inter_sentence_pauses(self):
+        script = r"""
+import { TinyVoca } from "./js/tiny-voca.js";
+import { fitSentenceFr, interSentencePauseSamples, interSentencePauseSeconds } from "./js/g2p_fr.js";
+
+// 1. Inter-sentence pause ordering & speed scaling
+const pq = interSentencePauseSeconds("Vous venez ?", 1.0);
+const pe = interSentencePauseSeconds("C'est prêt !", 1.0);
+const pd = interSentencePauseSeconds("Bonjour.", 1.0);
+const pc = interSentencePauseSeconds("Bonjour,", 1.0);
+const pFast = interSentencePauseSamples("Vous venez ?", 24000, 2.0);
+const pNorm = interSentencePauseSamples("Vous venez ?", 24000, 1.0);
+
+// 2. Indivisible >maxChars word fallback in fitSentenceFr
+const seenLens = [];
+const mockPhonemizer = {
+  config: { max_chars: 32 },
+  phonemizeNormalized(norm) {
+    seenLens.push(Array.from(norm).length);
+    return { symbols: ["<bos>", "a", "<eos>"], ids: [1, 10, 2], stress: [0, 1, 0], unknown: [] };
+  },
+};
+const chunks = fitSentenceFr("a".repeat(80), mockPhonemizer, 64);
+
+// 3. TinyVoca.synthesize rejects fractional voice index
+const fakeVoca = Object.create(TinyVoca.prototype);
+fakeVoca.config = { channels: 4, heads: 1, vocab_size: 54, max_tokens: 32, rope_layout: "half" };
+fakeVoca.voices = ["claire", "camille", "sophie", "thomas", "david", "bruno"];
+let rejectedFloatVoice = false;
+try { fakeVoca.synthesize([1, 2], [0, 0], { voice: 1.5 }); } catch (e) { rejectedFloatVoice = /known voice/.test(e.message); }
+
+console.log(JSON.stringify({ pq, pe, pd, pc, pFast, pNorm, chunks: chunks.length, maxSeen: Math.max(...seenLens), rejectedFloatVoice }));
+"""
+        res = subprocess.run(["node", "--input-type=module", "-e", script], cwd=ROOT, capture_output=True, text=True, check=True)
+        out = json.loads(res.stdout)
+        self.assertGreater(out["pq"], out["pe"])
+        self.assertGreater(out["pe"], out["pd"])
+        self.assertGreater(out["pd"], out["pc"])
+        self.assertEqual(out["pFast"], out["pNorm"] // 2)
+        self.assertEqual(out["chunks"], 3)
+        self.assertLessEqual(out["maxSeen"], 32)
+        self.assertTrue(out["rejectedFloatVoice"])
+
+    def test_v52_teacher_liaison_barriers_and_fixes(self):
+        import types
+        import train_g2p_fr as tr
+        import g2p_fr_v4_data as v4d
+
+        class _Morph:
+            def __init__(self, num=()):
+                self._n = tuple(num)
+            def get(self, k):
+                return self._n if k == "Number" else ()
+
+        def _doc(specs):
+            toks = [
+                types.SimpleNamespace(text=t, pos_=p, whitespace_=ws, morph=_Morph(num))
+                for t, p, ws, num in specs
+            ]
+            return types.SimpleNamespace(sents=[toks])
+
+        # Class 1: compound numerals before prep ("quarante-deux au") vs noun ("quarante-deux oranges") + "vingt et un"
+        d_num = _doc([
+            ("quarante", "NUM", "", ()), ("-", "NUM", "", ()), ("deux", "NOUN", " ", ()),
+            ("au", "ADP", " ", ("Sing",)), ("guichet", "NOUN", "", ("Sing",)),
+        ])
+        self.assertIn(tr.LIAISON_BARRIER, tr.apply_spacy_disambiguation(d_num, add_liaison_barriers=True))
+
+        d_num_noun = _doc([
+            ("quarante", "NUM", "", ()), ("-", "NUM", "", ()), ("deux", "NUM", " ", ()),
+            ("oranges", "NOUN", "", ("Plur",)),
+        ])
+        self.assertNotIn(tr.LIAISON_BARRIER, tr.apply_spacy_disambiguation(d_num_noun, add_liaison_barriers=True))
+
+        d_21 = _doc([("vingt", "NUM", " ", ()), ("et", "CCONJ", " ", ()), ("un", "NUM", "", ())])
+        out_21 = tr.apply_spacy_disambiguation(d_21, add_liaison_barriers=True)
+        self.assertIn("vingt et", out_21)
+        self.assertIn(f"et {tr.LIAISON_BARRIER} un", out_21)
+
+        d_18h20_et = _doc([("vingt", "NUM", " ", ()), ("et", "CCONJ", " ", ()), ("le", "DET", "", ("Sing",))])
+        self.assertIn(tr.LIAISON_BARRIER, tr.apply_spacy_disambiguation(d_18h20_et, add_liaison_barriers=True))
+
+        # Class 2-6: lexical verbs, plural nouns before aux, PROPN, singular nouns, après/depuis/toujours
+        d_verb = _doc([("Il", "PRON", " ", ("Sing",)), ("devrait", "VERB", " ", ("Sing",)), ("être", "AUX", "", ())])
+        self.assertIn(tr.LIAISON_BARRIER, tr.apply_spacy_disambiguation(d_verb, add_liaison_barriers=True))
+
+        d_aux = _doc([("Il", "PRON", " ", ("Sing",)), ("est", "AUX", " ", ("Sing",)), ("arrivé", "VERB", "", ("Sing",))])
+        self.assertNotIn(tr.LIAISON_BARRIER, tr.apply_spacy_disambiguation(d_aux, add_liaison_barriers=True))
+
+        d_propn = _doc([("Versailles", "PROPN", " ", ("Sing",)), ("est", "AUX", "", ("Sing",))])
+        self.assertIn(tr.LIAISON_BARRIER, tr.apply_spacy_disambiguation(d_propn, add_liaison_barriers=True))
+
+        d_sing = _doc([("Le", "DET", " ", ("Sing",)), ("rendez-vous", "NOUN", " ", ("Sing",)), ("est", "AUX", "", ("Sing",))])
+        self.assertIn(tr.LIAISON_BARRIER, tr.apply_spacy_disambiguation(d_sing, add_liaison_barriers=True))
+
+        d_idiom = _doc([("De", "ADP", " ", ()), ("temps", "NOUN", " ", ("Sing",)), ("en", "ADP", " ", ()), ("temps", "NOUN", "", ("Sing",))])
+        self.assertNotIn(tr.LIAISON_BARRIER, tr.apply_spacy_disambiguation(d_idiom, add_liaison_barriers=True))
+
+        d_plur = _doc([("des", "DET", " ", ("Plur",)), ("archives", "NOUN", " ", ("Plur",)), ("est", "AUX", "", ("Sing",))])
+        self.assertIn(tr.LIAISON_BARRIER, tr.apply_spacy_disambiguation(d_plur, add_liaison_barriers=True))
+
+        d_apres = _doc([("Après", "ADP", " ", ()), ("avoir", "AUX", "", ())])
+        self.assertIn(tr.LIAISON_BARRIER, tr.apply_spacy_disambiguation(d_apres, add_liaison_barriers=True))
+
+        # Class 7: président verb after plural noun, GGUF/ONNX acronyms, and vingt heures /t/ post-fix
+        d_pres = _doc([
+            ("les", "DET", " ", ("Plur",)), ("membres", "NOUN", " ", ("Plur",)),
+            ("président", "NOUN", " ", ("Sing",)), ("la", "DET", " ", ("Sing",)), ("séance", "NOUN", "", ("Sing",)),
+        ])
+        self.assertEqual(tr.apply_spacy_disambiguation(d_pres), "les membres préside la séance")
+        self.assertEqual(v4d.ACRONYM_PHONES["GGUF"], ("ʒ", "e", "ʒ", "e", "y", "ɛ", "f"))
+        self.assertEqual(v4d.ACRONYM_PHONES["ONNX"], ("o", "ɛ", "n", "ɛ", "n", "i", "k", "s"))
+        self.assertEqual(tr._TEACHER_ACRONYMS["GGUF"], "gégéuèfe")
+        self.assertEqual(tr._TEACHER_ACRONYMS["ONNX"], "oènènikse")
+
+        syms, st = tr._post_fix_teacher_phonemes(
+            "Il est vingt heures.",
+            ["<bos>", "i", "l", "<sp>", "ɛ", "<sp>", "v", "ɛ̃", "<sp>", "œ", "ʁ", ".", "<eos>"],
+            [0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0],
+        )
+        self.assertIn("v ɛ̃ t <sp> œ ʁ", " ".join(syms))
+
+        # Claude P1 regressions: parfait exemple, Grand Est, deux fois président du Conseil, de temps à autre, poèmes exigent (ADJ->VERB)
+        d_parfait = _doc([("un", "DET", " ", ("Sing",)), ("parfait", "ADJ", " ", ("Sing",)), ("exemple", "NOUN", "", ("Sing",))])
+        self.assertNotIn(tr.LIAISON_BARRIER, tr.apply_spacy_disambiguation(d_parfait, add_liaison_barriers=True))
+
+        d_grand_est = _doc([("du", "ADP", " ", ("Sing",)), ("Grand", "PROPN", " ", ("Sing",)), ("Est", "PROPN", "", ("Sing",))])
+        self.assertNotIn(tr.LIAISON_BARRIER, tr.apply_spacy_disambiguation(d_grand_est, add_liaison_barriers=True))
+
+        d_pres_noun = _doc([
+            ("deux", "NUM", " ", ()), ("fois", "NOUN", " ", ("Plur",)),
+            ("président", "NOUN", " ", ("Sing",)), ("du", "ADP", " ", ("Sing",)), ("Conseil", "PROPN", "", ("Sing",)),
+        ])
+        self.assertEqual(tr.apply_spacy_disambiguation(d_pres_noun), "deux fois présidant du Conseil")
+
+        d_exigent = _doc([("Ses", "DET", " ", ("Plur",)), ("poèmes", "NOUN", " ", ("Plur",)), ("exigent", "VERB", "", ("Plur",))])
+        self.assertIn(tr.LIAISON_BARRIER, tr.apply_spacy_disambiguation(d_exigent, add_liaison_barriers=True))
+
+        d_temps_autre = _doc([("de", "ADP", " ", ()), ("temps", "NOUN", " ", ("Sing",)), ("à", "ADP", " ", ()), ("autre", "PRON", "", ("Sing",))])
+        self.assertNotIn(tr.LIAISON_BARRIER, tr.apply_spacy_disambiguation(d_temps_autre, add_liaison_barriers=True))
+
+        d_deux_ou_trois = _doc([("deux", "NUM", " ", ()), ("ou", "CCONJ", " ", ()), ("trois", "NUM", "", ())])
+        self.assertNotIn(tr.LIAISON_BARRIER, tr.apply_spacy_disambiguation(d_deux_ou_trois, add_liaison_barriers=True))
 
 
 if __name__ == "__main__":
