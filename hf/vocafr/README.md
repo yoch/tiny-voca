@@ -55,9 +55,9 @@ All samples synthesize the exact same sentence locally at 24 kHz:
 | Speed, WASM SIMD128¹ | **~53× real time** | **~79× real time** |
 | Speed, pure JavaScript¹ | ~23× real time | ~34× real time |
 | Cold load (in-memory GGUF)¹ | ~15 ms | ~6 ms |
-| G2P PER (5,000 val sentences)² | **0.09%** (`[TBD_V54]`) | 0.10% |
-| Real-sentence liaison compliance (4,000 sents)² | **99.75%** (0/117 ghost leaks) | **99.75%** (0/117 ghost leaks) |
-| Acoustic test mel / IPA PER | `[TBD_V54]` | `0.539` / `6.55%` (0.47% cons. del.) |
+| G2P PER (5,000 val sentences)² | **0.095%** (`270/272` E01) | **0.094%** (`270/272` E01) |
+| Real-sentence liaison compliance (4,000 sents)² | **99.75%** (`38/38` E01 liaisons) | **99.8%** (`38/38` E01 liaisons) |
+| Acoustic test mel / IPA PER | `0.512` / **`6.50%`** (`0.56%` cons. del.) | `0.539` / **`6.52%`** (**`0.46%`** cons. del.) |
 | Runtime dependencies | None (pure JS + optional 16 KB WASM SIMD128) | None (pure JS + optional 16 KB WASM SIMD128) |
 | License (code, weights, voices) | Apache-2.0 | Apache-2.0 |
 
@@ -109,7 +109,7 @@ node vocafr/js/say_fr.mjs "Bonjour, la synthèse vocale tourne entièrement en l
 Python inference uses the PyTorch checkpoints in `pytorch/` (not the GGUF bundles):
 
 ```bash
-pip install "tiny-voca @ git+https://github.com/yoch/tiny-voca@[TBD_GIT_TAG]"
+pip install "tiny-voca @ git+https://github.com/yoch/tiny-voca@v1.0.0"
 hf download ymelka/vocafr --include "pytorch/*" --local-dir vocafr
 python -m tiny_voca.infer \
   --checkpoint vocafr/pytorch/vocafr-standard.pt \
@@ -140,7 +140,7 @@ python -m tiny_voca.infer \
 3. **Optional Fixed-Width WASM SIMD128 (`16.3 KB` / `6.65 KB` gzip)**: A `#![no_std]` Rust micro-kernel accelerates downstream GEMMs, fused self-attention, and 4-lane SoA vocoder FFTs inside a fixed-size memory arena (zero `memory.grow()`, automatic pure-JS fallback on any unsupported browser or engine).
 4. **Data Hygiene**:
    - All six voices are synthetic (no real human voice recordings).
-   - Pitch targets extracted with neural `TorchFCPE` (MIT) and aligned via CTC with silence-aware pause boundaries, phantom-liaison pruning, and truncation filtering.
+   - Pitch targets extracted offline (`pYIN` for Standard v1.0, neural `TorchFCPE` [MIT] for Lite) and aligned via CTC with silence-aware pause boundaries and acoustic optional-liaison verification.
    - All evaluation suites are strictly separated from G2P training corpora via exact, normalized, and 4-gram deduplication.
 
 ---
