@@ -780,6 +780,24 @@ class TinyVoca(nn.Module):
         c = self.config
         return (c.pitch_reference_hz * torch.exp(log_f0.float())).clamp(c.f0_min, c.f0_max)
 
+    def effective_speed(self, speed, speakers):
+        """Combine caller ``speed`` with per-speaker ``config.voice_speeds`` (clamped to [0.25, 4.0])."""
+        if self.config.voice_speeds:
+            vs = torch.tensor(self.config.voice_speeds, device=speakers.device, dtype=torch.float32)[speakers]
+            return (float(speed) * vs).clamp(0.25, 4.0)[:, None]
+        return float(speed)
+
+    @staticmethod
+    def pause_threshold_logit(threshold):
+        """Convert a probability pause threshold in [0, 1] to its exact logit cutoff."""
+        if threshold == 0.5:
+            return 0.0
+        if threshold >= 1.0:
+            return float("inf")
+        if threshold <= 0.0:
+            return float("-inf")
+        return math.log(threshold / (1.0 - threshold))
+
     def predict_durations(self, hidden, mask, tokens, speed=1.0, sp_pause_threshold=0.5):
         output = self.duration(hidden, mask).float()
         frames = torch.round(torch.expm1(output[..., 0].clamp(0, math.log1p(400))) / speed).long().clamp_min(1)
@@ -788,7 +806,7 @@ class TinyVoca(nn.Module):
         # presence logit says there is a pause, and vanishes otherwise.
         # sp (word boundary) can use a higher threshold to suppress unwanted brief hesitations.
         if sp_pause_threshold != 0.5:
-            sp_logit = math.log(sp_pause_threshold / (1.0 - sp_pause_threshold))
+            sp_logit = self.pause_threshold_logit(sp_pause_threshold)
             threshold = torch.where(tokens == SYMBOL_TO_ID["<sp>"], sp_logit, 0.0)
         else:
             threshold = 0.0
@@ -825,10 +843,7 @@ class TinyVoca(nn.Module):
         if not math.isfinite(speed) or not 0.25 <= speed <= 4 or not math.isfinite(pitch_shift) or not 0 <= pitch_range <= 3:
             raise ValueError("speed must be between 0.25 and 4, pitch_shift finite and pitch_range between 0 and 3")
         hidden, mask = self.encode(tokens, stress, lengths, speakers)
-        eff_speed = speed
-        if self.config.voice_speeds:
-            vs = torch.tensor(self.config.voice_speeds, device=speakers.device, dtype=torch.float32)[speakers]
-            eff_speed = (float(speed) * vs).clamp(0.25, 4.0)[:, None]
+        eff_speed = self.effective_speed(speed, speakers)
         durations = self.predict_durations(hidden, mask, tokens, eff_speed, sp_pause_threshold=sp_pause_threshold)
         frames, frame_mask, frame_lengths = self.expand(hidden, durations, mask, speakers)
         prosody_hidden, prosody = self.predict_prosody(frames, frame_mask)

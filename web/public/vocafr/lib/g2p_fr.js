@@ -279,11 +279,34 @@ function parseNumericValue(numStr) {
   return Number.isFinite(val) ? val : 2;
 }
 
+const INT_PLAIN_OR_GROUPED_RE = /^(?:[1-9]\d{0,2}(?:[ .]\d{3})+|[1-9]\d*)$/;
+const ELIDE_DE_UNITS_RE = /^(?:[aeiouyàâäéèêëîïôöùûüœæ]|hectare|heure)/i;
+
+function isRoundMillionInt(numStr) {
+  const s = numStr.trim();
+  if (!INT_PLAIN_OR_GROUPED_RE.test(s)) return false;
+  const clean = s.replace(/[ .]/g, "");
+  if (clean.length >= 13) return false;
+  const n = Number(clean);
+  return n >= 1_000_000 && n % 1_000_000 === 0;
+}
+
+function unitWithMillionPrep(unit) {
+  if (unit.startsWith("de ") || unit.startsWith("d'")) return unit;
+  return ELIDE_DE_UNITS_RE.test(unit) ? `d'${unit}` : `de ${unit}`;
+}
+
 function formatUnit(numStr, singular, plural, feminine = false) {
   const val = parseNumericValue(numStr);
   const unit = Math.abs(val) < 2 ? singular : plural;
   const s = numStr.trim();
+  if (isRoundMillionInt(s)) {
+    return `${intToFrenchStr(s)} ${unitWithMillionPrep(unit)}`;
+  }
   if (feminine && /^(?:[1-9]\d{0,2}(?:[ .]\d{3})+|\d+)$/.test(s)) {
+    if (s.length > 1 && s.startsWith("0")) {
+      return `${spellLeadingZeros(s, true)} ${unit}`;
+    }
     return `${intToFrenchStr(s, true)} ${unit}`;
   }
   return `${s} ${unit}`;
@@ -296,19 +319,22 @@ function phonePair(pair) {
 }
 
 function spellDecimal(wholeStr, fracStr) {
-  const whole = intToFrenchStr(wholeStr);
+  const s = wholeStr.trim();
+  const whole = (s.length > 1 && s.startsWith("0") && !s.includes(" ") && !s.includes("."))
+    ? spellLeadingZeros(s)
+    : intToFrenchStr(s);
   const frac = fracStr.length > 1 && fracStr[0] === "0"
     ? fracStr.split("").map((d) => UNITS[Number(d)]).join(" ")
     : intToFrenchStr(fracStr);
   return `${whole} virgule ${frac}`;
 }
 
-function spellLeadingZeros(digits) {
+function spellLeadingZeros(digits, feminine = false) {
   if (/^0+$/.test(digits)) return Array.from(digits, () => "zéro").join(" ");
   const stripped = digits.replace(/^0+/, "");
   const nZeros = digits.length - stripped.length;
   const prefix = Array.from({ length: nZeros }, () => "zéro").join(" ");
-  return `${prefix} ${intToFrenchStr(stripped)}`;
+  return `${prefix} ${intToFrenchStr(stripped, feminine)}`;
 }
 
 function expandYearSpan(match, y1s, y2s) {
@@ -651,10 +677,31 @@ export function normalizeFrenchForG2P(text) {
   // 7. Compound inline prices/heights & currencies.
   const numSrc = "(?<![\\d.])(?:[1-9]\\d{0,2}(?:[ .]\\d{3})+|\\d+)";
   const euroCents = (_, w, c) => {
-    const wn = Number(w.replace(/[ .]/g, "")), cn = Number(c);
-    const unit = wn < 2 ? "euro" : "euros";
-    const base = `${wn === 1 ? "un" : intToFrench(wn)} ${unit}`;
-    return cn === 0 ? base : `${base} ${intToFrench(cn)}`;
+    const rawWhole = w.trim();
+    const cleanWhole = rawWhole.replace(/[ .]/g, "");
+    const cn = Number(c);
+    let wholeWord, wn, isRoundM;
+    if (cleanWhole.length > 1 && cleanWhole.startsWith("0") && !rawWhole.includes(" ") && !rawWhole.includes(".")) {
+      wholeWord = spellLeadingZeros(cleanWhole);
+      wn = Number(cleanWhole);
+      isRoundM = false;
+    } else if (cleanWhole.length >= 13) {
+      wholeWord = intToFrenchStr(rawWhole);
+      wn = 2;
+      isRoundM = false;
+    } else {
+      wn = Number(cleanWhole);
+      wholeWord = wn === 1 ? "un" : intToFrench(wn);
+      isRoundM = wn >= 1_000_000 && wn % 1_000_000 === 0;
+    }
+    const unit = isRoundM ? "d'euros" : (wn < 2 ? "euro" : "euros");
+    const base = `${wholeWord} ${unit}`;
+    if (cn === 0) return base;
+    if (cn < 10 || isRoundM) {
+      const cUnit = cn === 1 ? "centime" : "centimes";
+      return `${base} et ${intToFrench(cn)} ${cUnit}`;
+    }
+    return `${base} ${intToFrench(cn)}`;
   };
   text = text.replace(new RegExp(`(${numSrc})\\s*€\\s*(\\d{2})${BR}`, "gu"), euroCents);
   text = text.replace(new RegExp(`${BL}(\\d{1,2})\\s*m\\s*(\\d{2})${BR}`, "gu"),
@@ -687,6 +734,10 @@ export function normalizeFrenchForG2P(text) {
   text = text.replace(new RegExp(`£\\s*(${numSrc}(?:[.,]\\d+)?)${BR}`, "gu"), (_, n) => formatUnit(n, "livre", "livres", true));
   text = text.replace(new RegExp(`(${numSrc}(?:[.,]\\d+)?)\\s*£`, "gu"), (_, n) => formatUnit(n, "livre", "livres", true));
   text = text.replace(/£/g, " livres ");
+  text = text.replace(
+    new RegExp(`(${numSrc})\\s+(euros|dollars|francs|livres)${BR}`, "giu"),
+    (m, n, u) => (isRoundMillionInt(n) ? `${intToFrenchStr(n)} ${unitWithMillionPrep(u)}` : m),
+  );
 
   // 8. Temperatures, percentages, computing & SI units.
   text = text.replace(new RegExp(`°\\s*C${BR}`, "gu"), " degrés Celsius")
@@ -747,8 +798,9 @@ export function normalizeFrenchForG2P(text) {
   // 12. Decimals, grouped thousands (before leading-zero codes so "1 000" -> "mille"!), versions & plain integers.
   text = text.replace(new RegExp(`(${numSrc}),(\\d+)${BR}`, "gu"), (_, w, f) => spellDecimal(w, f));
   text = text.replace(/(?<![\d.])([1-9]\d{0,2}(?:\.\d{3})+)(?!\d|\.\d)/g, (_, d) => intToFrenchStr(d));
-  text = text.replace(/(?<!\d)(\d{1,3}(?: \d{3})+)(?!\d)/g, (_, d) => intToFrenchStr(d));
-  text = text.replace(/(?<!\d)(\d+(?:\.\d+){2,})(?!\d)/g, (_, v) => v.split(".").map((p) => intToFrenchStr(p)).join(" point "));
+  text = text.replace(/(?<!\d)([1-9]\d{0,2}(?: \d{3})+)(?!\d)/g, (_, d) => intToFrenchStr(d));
+  text = text.replace(/(?<!\d)(\d+(?:\.\d+){2,})(?!\d)/g, (_, v) =>
+    v.split(".").map((p) => (p.length > 1 && p.startsWith("0") ? spellLeadingZeros(p) : intToFrenchStr(p))).join(" point "));
   text = text.replace(/(?<!\d)(\d+)\.(\d+)(?!\d)/g, (_, w, f) => spellDecimal(w, f));
   text = text.replace(/(?<!\d)(0\d+)(?!\d)/g, (_, d) => spellLeadingZeros(d));
   text = text.replace(/(?<!\d)(\d+)(?!\d)/g, (_, d) => intToFrenchStr(d));
@@ -794,33 +846,60 @@ function splitLongText(sentence) {
   return [words.slice(0, half).join(" "), words.slice(half).join(" ")];
 }
 
-export function fitSentenceFr(sentence, phonemizer, limit) {
+function splitIndivisibleChars(text) {
+  const chars = Array.from(text);
+  if (chars.length < 2) return [];
+  const half = Math.ceil(chars.length / 2);
+  return [chars.slice(0, half).join(""), chars.slice(half).join("")];
+}
+
+function fitNormalizedFr(norm, phonemizer, limit) {
+  const clean = String(norm || "").trim();
+  if (!clean) return [];
+  if (!Number.isInteger(limit) || limit < 3) {
+    throw new Error(`Invalid phoneme limit for fitSentenceFr: ${limit}`);
+  }
   const maxChars = (phonemizer.config && phonemizer.config.max_chars) || 512;
-  const norm = normalizeFrenchForG2P(sentence);
-  if (!norm) return [];
   // Pre-split before running neural attention so O(N^2) work stays bounded by max_chars.
-  const chars = Array.from(norm);
+  const chars = Array.from(clean);
   if (chars.length > maxChars) {
-    const parts = splitLongText(norm);
-    if (parts.length > 1) return parts.flatMap((part) => fitSentenceFr(part, phonemizer, limit));
+    const parts = splitLongText(clean);
+    if (parts.length > 1) return parts.flatMap((part) => fitNormalizedFr(part, phonemizer, limit));
     const chunks = [];
     for (let i = 0; i < chars.length; i += maxChars) chunks.push(chars.slice(i, i + maxChars).join(""));
-    return chunks.flatMap((part) => fitSentenceFr(part, phonemizer, limit));
+    return chunks.flatMap((part) => fitNormalizedFr(part, phonemizer, limit));
   }
   let result;
   try {
-    result = phonemizer.phonemizeNormalized(norm);
+    result = phonemizer.phonemizeNormalized(clean);
   } catch (error) {
     if (error instanceof NothingToPronounce || error.message === "the text has nothing to pronounce") return [];
     throw error;
   }
   if (result.ids.length <= limit) {
     const phonemes = result.symbols.map((symbol, i) => ["", "ˈ", "ˌ"][result.stress[i]] + symbol).slice(1, -1).join(" ");
-    return [{ ids: result.ids, stress: result.stress, phonemes, text: norm }];
+    return [{ ids: result.ids, stress: result.stress, phonemes, text: clean }];
   }
-  const parts = splitLongText(norm);
-  if (parts.length < 2) return [];
-  return parts.flatMap((part) => fitSentenceFr(part, phonemizer, limit));
+  const parts = splitLongText(clean);
+  if (parts.length >= 2) {
+    return parts.flatMap((part) => fitNormalizedFr(part, phonemizer, limit));
+  }
+  // Indivisible single token exceeded the phonetic budget: bisect by Unicode code points
+  // without re-running Micro-TN so no text is silently dropped.
+  const halves = splitIndivisibleChars(clean);
+  if (halves.length >= 2) {
+    const out = halves.flatMap((part) => fitNormalizedFr(part, phonemizer, limit));
+    if (out.length) return out;
+  }
+  throw new Error(
+    `Segment trop long pour la limite phonétique (${result.ids.length} > ${limit}) et impossible à découper : ${JSON.stringify(clean.slice(0, 40))}`,
+  );
+}
+
+export function fitSentenceFr(sentence, phonemizer, limit) {
+  const norm = normalizeFrenchForG2P(sentence);
+  if (!norm) return [];
+  return fitNormalizedFr(norm, phonemizer, limit);
 }
 
 export function interSentencePauseSeconds(text, speed = 1.0) {
@@ -1195,11 +1274,14 @@ export function fromGGUF(ggufOrBuffer) {
   return new FrenchG2P(ggufOrBuffer);
 }
 
-// Synthesize an utterance, recursively splitting on clauses or words if TinyVoca hits max_frames.
-export function synthesizeSplitFr(voca, phonemizer, utt, { voice, speed = 1.0, seedRef = { n: 0 }, limit } = {}) {
+// Synthesize an utterance, recursively splitting on clauses, words or code points if TinyVoca hits max_frames.
+export function synthesizeSplitFr(voca, phonemizer, utt, { voice, speed = 1.0, spPauseThreshold, seedRef = { n: 0 }, limit } = {}) {
   const tokenLimit = limit ?? (voca.config.max_tokens - 12);
+  const synthOpts = spPauseThreshold === undefined
+    ? { voice, speed, seed: seedRef.n++ }
+    : { voice, speed, spPauseThreshold, seed: seedRef.n++ };
   try {
-    const out = voca.synthesize(utt.ids, utt.stress, { voice, speed, seed: seedRef.n++ });
+    const out = voca.synthesize(utt.ids, utt.stress, synthOpts);
     return [{
       phonemes: utt.phonemes,
       audio: out.audio,
@@ -1208,21 +1290,17 @@ export function synthesizeSplitFr(voca, phonemizer, utt, { voice, speed = 1.0, s
     }];
   } catch (error) {
     if (!String(error && error.message || "").includes("too long")) throw error;
-    const text = utt.text || "";
-    const parts = text.split(/(?<=[,;:—])\s+/);
-    const pieces = parts.length > 1 ? parts : (() => {
-      const words = text.split(/\s+/).filter(Boolean);
-      if (words.length < 2) return [];
-      const half = Math.ceil(words.length / 2);
-      return [words.slice(0, half).join(" "), words.slice(half).join(" ")];
-    })();
+    const text = String(utt.text || "").trim();
+    let pieces = splitLongText(text);
+    if (pieces.length < 2) pieces = splitIndivisibleChars(text);
     if (pieces.length < 2) throw error;
     const out = [];
     for (const part of pieces) {
-      for (const sub of fitSentenceFr(part, phonemizer, tokenLimit)) {
-        out.push(...synthesizeSplitFr(voca, phonemizer, sub, { voice, speed, seedRef, limit: tokenLimit }));
+      for (const sub of fitNormalizedFr(part, phonemizer, tokenLimit)) {
+        out.push(...synthesizeSplitFr(voca, phonemizer, sub, { voice, speed, spPauseThreshold, seedRef, limit: tokenLimit }));
       }
     }
+    if (!out.length) throw error;
     return out;
   }
 }

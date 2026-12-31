@@ -302,6 +302,101 @@ class TestP7FrenchProsodyRefiner(unittest.TestCase):
         self.assertEqual(float(fb_feats[1, 8]), 1.0)
         self.assertEqual(float(fb_feats[4, 8]), 0.0)
 
+    def test_voice_speeds_parity_with_explicit_sp_threshold_and_identity_refiner(self):
+        """Point 1 regression: explicit sp_pause_threshold=0.5 (and identity refiner)
+        must preserve per-speaker voice_speeds (e.g. Bruno 1.16) bit-for-bit vs omitted."""
+        from unittest.mock import patch
+        from tiny_voca import infer
+        from tiny_voca.text import Phonemized
+
+        torch.manual_seed(0)
+        cfg = Config(
+            channels=64,
+            encoder_layers=2,
+            prosody_layers=2,
+            acoustic_layers=2,
+            speakers=("claire", "camille", "sophie", "thomas", "david", "bruno"),
+            voice_speeds=(1.0, 1.0, 1.0, 1.0, 1.0, 1.16),
+        )
+        host = TinyVoca(cfg).eval()
+        with torch.no_grad():
+            host.duration.out.bias[0] = 2.5  # realistic ~11 frames/phoneme so 1.16 changes durations
+        refiner = FrenchProsodyRefiner(host_channels=cfg.channels, hidden_dim=32, speakers=len(cfg.speakers)).eval()
+
+        syms = ("<bos>", "b", "ɔ̃", "ʒ", "u", "ʁ", "<sp>", "m", "ɔ̃", "d", ".", "<eos>")
+        ids = tuple(SYMBOL_TO_ID[s] for s in syms)
+        stress = tuple(0 for _ in syms)
+        fake_phones = Phonemized(syms, ids, stress, ())
+        toks = torch.tensor([ids], dtype=torch.long)
+        st = torch.tensor([stress], dtype=torch.long)
+        lengths = torch.tensor([len(syms)], dtype=torch.long)
+
+        # Verify Bruno's 1.16 speed genuinely shortens durations relative to an unscaled 1.0 copy.
+        cfg_flat = Config.from_dict({**cfg.to_dict(), "voice_speeds": ()})
+        host_flat = TinyVoca(cfg_flat).eval()
+        host_flat.load_state_dict(host.state_dict(), strict=True)
+        _, _, d_bruno_scaled = host.synthesize(toks, st, lengths, torch.tensor([5]), speed=1.0, seed=7)
+        _, _, d_bruno_flat = host_flat.synthesize(toks, st, lengths, torch.tensor([5]), speed=1.0, seed=7)
+        self.assertLess(int(d_bruno_scaled["durations"].sum()), int(d_bruno_flat["durations"].sum()))
+
+        # Per-voice parity via infer.speak (omitted vs 0.5, with and without identity refiner) across speeds.
+        with patch.object(infer, "frontend", return_value="neural"), \
+             patch.object(infer, "phonemize", return_value=fake_phones):
+            for spd in (1.0, 0.9, 1.2):
+                for voice in cfg.speakers:
+                    w_omit, _, d_omit = infer.speak(host, "Bonjour monde.", voice, speed=spd, seed=7)
+                    w_05, _, d_05 = infer.speak(
+                        host, "Bonjour monde.", voice, speed=spd, seed=7, sp_pause_threshold=0.5,
+                    )
+                    w_ref_omit, _, d_ref_omit = infer.speak(
+                        host, "Bonjour monde.", voice, speed=spd, seed=7, prosody_refiner=refiner,
+                    )
+                    w_ref_05, _, d_ref_05 = infer.speak(
+                        host, "Bonjour monde.", voice, speed=spd, seed=7,
+                        prosody_refiner=refiner, sp_pause_threshold=0.5,
+                    )
+                    for label, w_cand, d_cand in (
+                        ("sp=0.5", w_05, d_05),
+                        ("refiner+omit", w_ref_omit, d_ref_omit),
+                        ("refiner+0.5", w_ref_05, d_ref_05),
+                    ):
+                        self.assertTrue(
+                            torch.equal(d_omit["durations"], d_cand["durations"]),
+                            f"duration mismatch for {voice} speed={spd} ({label}): "
+                            f"{d_omit['durations'].tolist()} vs {d_cand['durations'].tolist()}",
+                        )
+                        self.assertEqual(
+                            float((w_omit - w_cand).abs().max().item()),
+                            0.0,
+                            f"waveform mismatch for {voice} speed={spd} ({label})",
+                        )
+
+        # Batched mixed voices (claire 1.0 + bruno 1.16) parity & boundary thresholds 0.0 / 1.0.
+        toks_b = toks.repeat(2, 1)
+        st_b = st.repeat(2, 1)
+        lens_b = lengths.repeat(2)
+        spks_b = torch.tensor([0, 5], dtype=torch.long)
+        w0, l0, i0 = host.synthesize(toks_b, st_b, lens_b, spks_b, speed=1.0, seed=11)
+        w1, l1, i1 = synthesize_with_refiner(
+            host, refiner, toks_b, st_b, lens_b, spks_b,
+            texts=["Bonjour monde.", "Bonjour monde."], speed=1.0, seed=11, sp_pause_threshold=0.5,
+        )
+        self.assertTrue(torch.equal(l0, l1))
+        self.assertTrue(torch.equal(i0["durations"], i1["durations"]))
+        self.assertEqual(float((w0 - w1).abs().max().item()), 0.0)
+
+        # Boundary thresholds 0.0 and 1.0 must not raise ZeroDivisionError or ValueError.
+        for thr in (0.0, 1.0):
+            _, _, ib = host.synthesize(toks_b, st_b, lens_b, spks_b, speed=1.0, seed=11, sp_pause_threshold=thr)
+            _, _, ir = synthesize_with_refiner(
+                host, None, toks_b, st_b, lens_b, spks_b, speed=1.0, seed=11, sp_pause_threshold=thr,
+            )
+            self.assertTrue(torch.equal(ib["durations"], ir["durations"]))
+            sp_idx = syms.index("<sp>")
+            if thr == 1.0:
+                self.assertEqual(int(ib["durations"][0, sp_idx]), 0)
+                self.assertEqual(int(ib["durations"][1, sp_idx]), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

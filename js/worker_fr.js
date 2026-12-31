@@ -118,10 +118,10 @@ async function speak({ id, text, voice, speed }) {
         const pad = isFinalPiece && !isLastOverall
           ? interSentencePauseSamples(isLastOfSentence ? list[index] : utt.text, voca.config.sample_rate, speed)
           : 0;
-        const outAudio = pad > 0 ? appendSilence(audio, pad) : audio;
+        const outAudio = pad > 0 ? appendSilence(audio, pad) : audio.slice();
+        limitPeak(outAudio);
         chunks.push(outAudio);
         const heard = outAudio.slice();
-        limitPeak(heard);
         postMessage(
           {
             type: "sentence", id, index, total: list.length,
@@ -142,7 +142,7 @@ async function speak({ id, text, voice, speed }) {
   const audio = new Float32Array(length);
   let offset = 0;
   for (const chunk of chunks) { audio.set(chunk, offset); offset += chunk.length; }
-  limitPeak(audio);
+  // Every segment is already peak-limited to <= PEAK so playback and export share identical gain.
   postMessage(
     {
       type: "done", id, audio, sampleRate: voca.config.sample_rate,

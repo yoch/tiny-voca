@@ -454,11 +454,36 @@ def _parse_numeric_value(num_str: str) -> float:
         return 2.0
 
 
+_INT_PLAIN_OR_GROUPED_RE = re.compile(r"^(?:[1-9]\d{0,2}(?:[ .]\d{3})+|[1-9]\d*)$")
+_ELIDE_DE_UNITS_RE = re.compile(r"^(?:[aeiouyàâäéèêëîïôöùûüœæ]|hectare|heure)", re.IGNORECASE)
+
+
+def _is_round_million_int(num_str: str) -> bool:
+    s = num_str.strip()
+    if not _INT_PLAIN_OR_GROUPED_RE.match(s):
+        return False
+    clean = re.sub(r"[ .]", "", s)
+    if len(clean) >= 13:
+        return False
+    n = int(clean)
+    return n >= 1_000_000 and n % 1_000_000 == 0
+
+
+def _unit_with_million_prep(unit: str) -> str:
+    if unit.startswith(("de ", "d'")):
+        return unit
+    return f"d'{unit}" if _ELIDE_DE_UNITS_RE.match(unit) else f"de {unit}"
+
+
 def _format_unit(num_str: str, singular: str, plural: str, feminine: bool = False) -> str:
     val = _parse_numeric_value(num_str)
     unit = singular if abs(val) < 2.0 else plural
     s = num_str.strip()
+    if _is_round_million_int(s):
+        return f"{_int_to_french_str(s)} {_unit_with_million_prep(unit)}"
     if feminine and re.fullmatch(r"(?:[1-9]\d{0,2}(?:[ .]\d{3})+|\d+)", s):
+        if len(s) > 1 and s.startswith("0"):
+            return f"{_spell_leading_zeros(s, feminine=True)} {unit}"
         return f"{_int_to_french_str(s, feminine=True)} {unit}"
     return f"{s} {unit}"
 
@@ -472,7 +497,11 @@ def _phone_pair(pair: str) -> str:
 
 
 def _spell_decimal(whole_str: str, frac_str: str) -> str:
-    whole = _int_to_french_str(whole_str)
+    s = whole_str.strip()
+    if len(s) > 1 and s.startswith("0") and " " not in s and "." not in s:
+        whole = _spell_leading_zeros(s)
+    else:
+        whole = _int_to_french_str(s)
     if frac_str.startswith("0") and len(frac_str) > 1:
         frac = " ".join(_UNITS[int(d)] for d in frac_str)
     else:
@@ -480,13 +509,13 @@ def _spell_decimal(whole_str: str, frac_str: str) -> str:
     return f"{whole} virgule {frac}"
 
 
-def _spell_leading_zeros(digits: str) -> str:
+def _spell_leading_zeros(digits: str, feminine: bool = False) -> str:
     if digits == "0" * len(digits):
         return " ".join("zéro" for _ in digits)
     n_zeros = len(digits) - len(digits.lstrip("0"))
     rest = digits[n_zeros:]
     prefix = " ".join("zéro" for _ in range(n_zeros))
-    return f"{prefix} {_int_to_french_str(rest)}"
+    return f"{prefix} {_int_to_french_str(rest, feminine=feminine)}"
 
 
 def _expand_year_span(m: re.Match[str]) -> str:
@@ -919,11 +948,29 @@ def normalize_french_for_g2p(text: str) -> str:
     num = r"(?<![\d.])(?:[1-9]\d{0,2}(?:[ .]\d{3})+|\d+)"
 
     def _euro_cents(m: re.Match[str]) -> str:
-        whole_n = int(re.sub(r"[ .]", "", m[1]))
+        raw_whole = m[1].strip()
+        clean_whole = re.sub(r"[ .]", "", raw_whole)
         cents_n = int(m[2])
-        unit = "euro" if whole_n < 2 else "euros"
-        base = f"{'un' if whole_n == 1 else int_to_french(whole_n)} {unit}"
-        return base if cents_n == 0 else f"{base} {int_to_french(cents_n)}"
+        if len(clean_whole) > 1 and clean_whole.startswith("0") and " " not in raw_whole and "." not in raw_whole:
+            whole_word = _spell_leading_zeros(clean_whole)
+            whole_n = int(clean_whole)
+            is_round_m = False
+        elif len(clean_whole) >= 13:
+            whole_word = _int_to_french_str(raw_whole)
+            whole_n = 2
+            is_round_m = False
+        else:
+            whole_n = int(clean_whole)
+            whole_word = "un" if whole_n == 1 else int_to_french(whole_n)
+            is_round_m = whole_n >= 1_000_000 and whole_n % 1_000_000 == 0
+        unit = "d'euros" if is_round_m else ("euro" if whole_n < 2 else "euros")
+        base = f"{whole_word} {unit}"
+        if cents_n == 0:
+            return base
+        if cents_n < 10 or is_round_m:
+            c_unit = "centime" if cents_n == 1 else "centimes"
+            return f"{base} et {int_to_french(cents_n)} {c_unit}"
+        return f"{base} {int_to_french(cents_n)}"
 
     text = re.sub(rf"({num})\s*€\s*(\d{{2}})\b", _euro_cents, text)
     text = re.sub(r"\b(\d{1,2})\s*m\s*(\d{2})\b", lambda m: f"{'un mètre' if int(m[1]) == 1 else int_to_french(int(m[1])) + ' mètres'} {int_to_french(int(m[2]))}", text)
@@ -954,6 +1001,12 @@ def normalize_french_for_g2p(text: str) -> str:
     text = re.sub(rf"£\s*({num}(?:[.,]\d+)?)\b", lambda m: _format_unit(m[1], "livre", "livres", feminine=True), text)
     text = re.sub(rf"({num}(?:[.,]\d+)?)\s*£", lambda m: _format_unit(m[1], "livre", "livres", feminine=True), text)
     text = text.replace("£", " livres ")
+    text = re.sub(
+        rf"({num})\s+(euros|dollars|francs|livres)\b",
+        lambda m: f"{_int_to_french_str(m[1])} {_unit_with_million_prep(m[2])}" if _is_round_million_int(m[1]) else m[0],
+        text,
+        flags=re.IGNORECASE,
+    )
 
     # 8. Temperatures, percentages, computing & SI units (with identifier guard on V/A/W).
     text = re.sub(r"°\s*C\b", " degrés Celsius", text)
@@ -1009,8 +1062,15 @@ def normalize_french_for_g2p(text: str) -> str:
     # 12. Decimals, grouped thousands (before leading-zero codes so "1 000" -> "mille"!), versions & plain integers.
     text = re.sub(rf"({num}),(\d+)\b", lambda m: _spell_decimal(m[1], m[2]), text)
     text = re.sub(r"(?<![\d.])([1-9]\d{0,2}(?:\.\d{3})+)(?!\d|\.\d)", lambda m: _int_to_french_str(m[1]), text)
-    text = re.sub(r"(?<!\d)(\d{1,3}(?: \d{3})+)(?!\d)", lambda m: _int_to_french_str(m[1]), text)
-    text = re.sub(r"(?<!\d)(\d+(?:\.\d+){2,})(?!\d)", lambda m: " point ".join(_int_to_french_str(p) for p in m[1].split(".")), text)
+    text = re.sub(r"(?<!\d)([1-9]\d{0,2}(?: \d{3})+)(?!\d)", lambda m: _int_to_french_str(m[1]), text)
+    text = re.sub(
+        r"(?<!\d)(\d+(?:\.\d+){2,})(?!\d)",
+        lambda m: " point ".join(
+            _spell_leading_zeros(p) if (len(p) > 1 and p.startswith("0")) else _int_to_french_str(p)
+            for p in m[1].split(".")
+        ),
+        text,
+    )
     text = re.sub(r"(?<!\d)(\d+)\.(\d+)(?!\d)", lambda m: _spell_decimal(m[1], m[2]), text)
     text = re.sub(r"(?<!\d)(0\d+)(?!\d)", lambda m: _spell_leading_zeros(m[1]), text)
     text = re.sub(r"(?<!\d)(\d+)(?!\d)", lambda m: _int_to_french_str(m[1]), text)

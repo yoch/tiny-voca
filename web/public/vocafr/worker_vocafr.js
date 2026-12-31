@@ -229,7 +229,8 @@ async function speak({ id, text, voice, speed }) {
         const pad = isFinalPiece && !isLastOverall
           ? interSentencePauseSamples(isLastOfSentence ? list[index] : utt.text, sr, speed)
           : 0;
-        const outAudio = pad > 0 ? appendSilence(audio, pad) : audio;
+        const outAudio = pad > 0 ? appendSilence(audio, pad) : audio.slice();
+        limitPeak(outAudio);
         const outF0 = padF0(f0, pad, hop);
 
         audioChunks.push(outAudio);
@@ -237,7 +238,6 @@ async function speak({ id, text, voice, speed }) {
 
         const heard = outAudio.slice();
         const heardF0 = outF0.slice();
-        limitPeak(heard);
         postMessage(
           {
             type: "sentence",
@@ -272,7 +272,8 @@ async function speak({ id, text, voice, speed }) {
     fullAudio.set(c, offA);
     offA += c.length;
   }
-  limitPeak(fullAudio);
+  // Every segment is already peak-limited to <= PEAK before streaming and concatenation,
+  // so live playback (`sentence.audio`) and WAV export (`done.audio`) share identical gain.
 
   const totalF0 = f0Chunks.reduce((sum, c) => sum + c.length, 0);
   const fullF0 = new Float32Array(totalF0);

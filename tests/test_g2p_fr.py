@@ -1221,6 +1221,186 @@ console.log(JSON.stringify({ pq, pe, pd, pc, pFast, pNorm, chunks: chunks.length
         d_deux_ou_trois = _doc([("deux", "NUM", " ", ()), ("ou", "CCONJ", " ", ()), ("trois", "NUM", "", ())])
         self.assertNotIn(tr.LIAISON_BARRIER, tr.apply_spacy_disambiguation(d_deux_ou_trois, add_liaison_barriers=True))
 
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_audit_42bcd04_micro_tn_millions_centimes_leading_zeros_and_web_sync(self):
+        cases = [
+            # Round millions & milliards + currencies / units
+            ("1 000 000 €", "un million d'euros"),
+            ("1000000 €", "un million d'euros"),
+            ("1.000.000 €", "un million d'euros"),
+            ("1 000 000 EUR", "un million d'euros"),
+            ("€ 1 000 000", "un million d'euros"),
+            ("2 000 000 €", "deux millions d'euros"),
+            ("1 000 000 000 €", "un milliard d'euros"),
+            ("3 000 000 000 €", "trois milliards d'euros"),
+            ("1 000 000 euros", "un million d'euros"),
+            ("2 000 000 euros", "deux millions d'euros"),
+            ("1 000 000 $", "un million de dollars"),
+            ("2 000 000 USD", "deux millions de dollars"),
+            ("1 000 000 CHF", "un million de francs suisses"),
+            ("1 000 000 £", "un million de livres"),
+            ("1 000 000 km", "un million de kilomètres"),
+            ("1 000 000 ha", "un million d'hectares"),
+            ("1 000 000 A", "un million d'ampères"),
+            ("1 500 000 €", "un million cinq cents mille euros"),
+            ("1 000 001 €", "un million un euros"),
+            # Centimes (disambiguating 01..09 & round millions, preserving idiomatic >=10)
+            ("1,05 €", "un euro et cinq centimes"),
+            ("1,01 €", "un euro et un centime"),
+            ("0,05 €", "zéro euro et cinq centimes"),
+            ("0,01 €", "zéro euro et un centime"),
+            ("0,50 €", "zéro euro cinquante"),
+            ("0,00 €", "zéro euro"),
+            ("12,00 €", "douze euros"),
+            ("12,50 €", "douze euros cinquante"),
+            ("12€05", "douze euros et cinq centimes"),
+            ("5€50", "cinq euros cinquante"),
+            ("1 000 000,00 €", "un million d'euros"),
+            ("1 000 000,50 €", "un million d'euros et cinquante centimes"),
+            ("1 000 000,05 €", "un million d'euros et cinq centimes"),
+            # Leading-zero protection
+            ("007", "zéro zéro sept"),
+            ("01 234", "zéro un deux cent trente-quatre"),
+            ("00 123", "zéro zéro cent vingt-trois"),
+            ("007 000", "zéro zéro sept zéro zéro zéro"),
+            ("00 000", "zéro zéro zéro zéro zéro"),
+            ("01.02.03", "zéro un point zéro deux point zéro trois"),
+            ("1.000.2", "un point zéro zéro zéro point deux"),
+            ("01.05", "zéro un virgule zéro cinq"),
+            ("01.000", "zéro un virgule zéro zéro zéro"),
+            ("00,5", "zéro zéro virgule cinq"),
+            ("05 min", "zéro cinq minutes"),
+            ("01 s", "zéro une seconde"),
+            ("007 €", "zéro zéro sept euros"),
+            # Bare "1.000" out of context preserved per existing contract (not flipped)
+            ("1.000", "mille"),
+            ("1.500 €", "mille cinq cents euros"),
+        ]
+        py_outs = [normalize_french_for_g2p(raw) for raw, _ in cases]
+        for (raw, expected), got in zip(cases, py_outs):
+            self.assertEqual(got, expected, raw)
+            # Zero digits & idempotent
+            self.assertIsNone(re.search(r"\d", got), f"Digits remained in {raw!r} -> {got!r}")
+            self.assertEqual(normalize_french_for_g2p(got), got, f"Non-idempotent on {raw!r}")
+
+        js_code = (
+            'import { normalizeFrenchForG2P } from "./js/g2p_fr.js";\n'
+            f'const inputs = {json.dumps([raw for raw, _ in cases], ensure_ascii=False)};\n'
+            'console.log(JSON.stringify(inputs.map(normalizeFrenchForG2P)));\n'
+        )
+        res = subprocess.run(["node", "--input-type=module", "-e", js_code], cwd=ROOT, capture_output=True, text=True, check=True)
+        js_outs = json.loads(res.stdout)
+        for (raw, _), py_s, js_s in zip(cases, py_outs, js_outs):
+            self.assertEqual(js_s, py_s, f"JS/Python Micro-TN mismatch for {raw!r}")
+
+        # Synced web copies must be byte-exact with js/
+        for name in ("g2p_fr.js", "kernels.js", "simd.js", "tiny-voca.js"):
+            self.assertEqual(
+                (ROOT / "js" / name).read_bytes(),
+                (ROOT / "web/public/vocafr/lib" / name).read_bytes(),
+                f"web/public/vocafr/lib/{name} is out of sync with js/{name}",
+            )
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_audit_42bcd04_fit_sentence_over_budget_501_and_recursive_safety(self):
+        script = r"""
+import { fitSentenceFr, synthesizeSplitFr } from "./js/g2p_fr.js";
+
+// 1. Indivisible word producing 501 symbols for limit=500 -> splits without losing text.
+const seen = [];
+const mock501 = {
+  config: { max_chars: 512 },
+  phonemizeNormalized(norm) {
+    seen.push(norm);
+    const n = norm.length >= 200 ? 499 : Math.max(1, norm.length * 2);
+    const ids = [1, ...Array(n).fill(10), 2];
+    const symbols = ["<bos>", ...Array(n).fill("a"), "<eos>"];
+    const stress = [0, ...Array(n).fill(0), 0];
+    return { symbols, ids, stress, unknown: [] };
+  },
+};
+const inputWord = "a".repeat(250);
+const out = fitSentenceFr(inputWord, mock501, 500);
+const rejoined = out.map((u) => u.text).join("");
+const maxIds = Math.max(...out.map((u) => u.ids.length));
+
+// 2. Recursive split must NOT re-run normalizeFrenchForG2P (e.g. a sliced "W" stays "W", not "double vé").
+const mockW = {
+  config: { max_chars: 512 },
+  phonemizeNormalized(norm) {
+    const n = norm.length > 1 ? 499 : 2;
+    const ids = [1, ...Array(n).fill(10), 2];
+    const symbols = ["<bos>", ...Array(n).fill("a"), "<eos>"];
+    const stress = [0, ...Array(n).fill(0), 0];
+    return { symbols, ids, stress, unknown: [] };
+  },
+};
+const outW = fitSentenceFr("aW", mockW, 500);
+const textsW = outW.map((u) => u.text);
+
+// 3. Truly indivisible 1-char token still returning 501 symbols -> throws explicit Error (never []).
+const mockAlways501 = {
+  config: { max_chars: 512 },
+  phonemizeNormalized() {
+    return {
+      symbols: ["<bos>", ...Array(499).fill("a"), "<eos>"],
+      ids: [1, ...Array(499).fill(10), 2],
+      stress: [0, ...Array(499).fill(0), 0],
+      unknown: [],
+    };
+  },
+};
+let errMsg = "";
+try {
+  fitSentenceFr("a", mockAlways501, 500);
+} catch (e) {
+  errMsg = e.message;
+}
+
+// 4. synthesizeSplitFr splits indivisible multi-char word on max_frames ("too long") and throws on 1-char.
+const mockVoca = {
+  config: { max_tokens: 512 },
+  synthesize(ids) {
+    if (ids.length > 20) throw new Error("the utterance is too long or empty: split the text");
+    return { audio: new Float32Array(ids.length), durations: new Int32Array(ids.length), f0: new Float32Array(1) };
+  },
+};
+const mockPh = {
+  config: { max_chars: 512 },
+  phonemizeNormalized(norm) {
+    const n = norm.length * 2;
+    return {
+      symbols: ["<bos>", ...Array(n).fill("a"), "<eos>"],
+      ids: [1, ...Array(n).fill(10), 2],
+      stress: [0, ...Array(n).fill(0), 0],
+      unknown: [],
+    };
+  },
+};
+const uttLong = fitSentenceFr("a".repeat(20), mockPh, 500)[0];
+const rendered = synthesizeSplitFr(mockVoca, mockPh, uttLong, { voice: "bruno", speed: 1.0, seedRef: { n: 0 }, limit: 500 });
+const totalRenderedSamples = rendered.reduce((s, r) => s + r.audio.length, 0);
+
+console.log(JSON.stringify({
+  outLen: out.length,
+  rejoinedEq: rejoined === inputWord,
+  maxIds,
+  textsW,
+  errMsg,
+  renderedParts: rendered.length,
+  totalRenderedSamples,
+}));
+"""
+        res = subprocess.run(["node", "--input-type=module", "-e", script], cwd=ROOT, capture_output=True, text=True, check=True)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["outLen"], 2)
+        self.assertTrue(out["rejoinedEq"])
+        self.assertLessEqual(out["maxIds"], 500)
+        self.assertEqual(out["textsW"], ["a", "W"])
+        self.assertIn("501 > 500", out["errMsg"])
+        self.assertGreaterEqual(out["renderedParts"], 2)
+        self.assertGreater(out["totalRenderedSamples"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
