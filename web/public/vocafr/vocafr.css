@@ -752,6 +752,7 @@ body {
 .code-panel .tok-num  { color: #fcd34d; }
 .code-panel .tok-prop { color: #cbd5e1; }
 .code-panel .tok-punc { color: #8b9ab8; }
+.code-panel .tok-com  { color: #7c8ca8; font-style: italic; }
 
 /* Footer */
 .site-footer {

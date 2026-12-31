@@ -13,7 +13,7 @@ import {
   synthesizeSplitFr,
 } from "./lib/g2p_fr.js";
 
-const CACHE_VERSION = "vocafr-v2";
+const CACHE_VERSION = "vocafr-v3";
 const PEAK = 0.99;
 
 let currentUrl = null;

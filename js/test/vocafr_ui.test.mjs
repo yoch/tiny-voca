@@ -163,4 +163,17 @@ const pReset = sandbox.__probe();
 assert.equal(pReset.f0Lo, 75, "restart must reset f0Lo to 75");
 assert.equal(pReset.f0Hi, 300, "restart must reset f0Hi to 300");
 
-console.log("ALL VOCAFR UI STREAMING & CANCEL/RESTART TESTS PASSED!");
+// 7. Switching to VocaFR Lite edition loads vocafr-lite.gguf cleanly and updates voice strip & WAV filename
+const edFlashEl = sandbox.document.getElementById("edFlash");
+const edStdEl = sandbox.document.getElementById("edStandard");
+edStdEl.checked = false;
+edFlashEl.checked = true;
+await edFlashEl.listeners.change();
+const liteLoad = workerInstance.posted.filter((m) => m.type === "load").at(-1);
+assert.ok(liteLoad && liteLoad.edition === "flash" && liteLoad.url.endsWith("vocafr-lite.gguf"), `expected Lite load, got ${JSON.stringify(liteLoad)}`);
+workerInstance.onmessage({
+  data: { type: "ready", edition: "flash", loadToken: liteLoad.loadToken, voices: ["camille", "sophie", "david", "bruno"], sampleRate: 24000, hop: 256, bytes: 3144768, loadMs: 6, simd: true },
+});
+assert.ok(sandbox.document.getElementById("statusText").textContent.includes("3,14 Mo"), "Lite ready status must report 3,14 Mo");
+
+console.log("ALL VOCAFR UI STREAMING, EDITION SWITCH & CANCEL/RESTART TESTS PASSED!");

@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>VocaFR : synthèse vocale française en JavaScript pur</title>
-  <meta name="description" content="Six voix françaises neuronales 24 kHz dans un unique fichier GGUF de 4,92 Mo. Exécution 100 % locale en JavaScript pur, sous licence Apache 2.0.">
-  <meta property="og:title" content="VocaFR : six voix françaises dans un fichier de 4,92 Mo">
-  <meta property="og:description" content="Synthèse vocale neuronale française 100 % locale en JavaScript pur, sans serveur ni WebAssembly, sous licence Apache 2.0.">
+  <title>VocaFR : synthèse vocale française en local (4,92 Mo · Lite 3,14 Mo)</title>
+  <meta name="description" content="Synthèse vocale neuronale française 24 kHz dans un unique fichier GGUF : VocaFR (4,92 Mo, 6 voix) et VocaFR Lite (3,14 Mo, 4 voix). 100 % locale en JavaScript + WASM SIMD optionnel (16 Ko), licence Apache 2.0.">
+  <meta property="og:title" content="VocaFR : six voix françaises en local (4,92 Mo · Lite 3,14 Mo)">
+  <meta property="og:description" content="Synthèse vocale neuronale française 24 kHz 100 % locale dans le navigateur, jusqu'à 79× temps réel, sans serveur, sous licence Apache 2.0.">
   <meta property="og:type" content="website">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231642f0'/%3E%3Cpath d='M8 18v-4m4 7V11m4 11V10m4 9v-6m4 5v-4' stroke='%23fff' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="./fonts.css">
@@ -33,7 +33,7 @@
       <div class="container">
         <div class="hero-copy">
           <h1 id="heroTitle">Six voix françaises. Un fichier de 4,9 Mo.</h1>
-          <p class="hero-sub">Synthèse vocale neuronale 24 kHz en JavaScript pur, exécutée localement dans votre navigateur sans serveur ni WebAssembly.</p>
+          <p class="hero-sub">Synthèse vocale neuronale 24 kHz 100 % locale dans votre navigateur — et une version Lite de 3,14 Mo (4 voix) jusqu'à 79× temps réel, sans serveur.</p>
         </div>
 
         <div class="workbench" id="studio" role="region" aria-label="Studio de synthèse vocale VocaFR">
@@ -42,7 +42,7 @@
               <input type="radio" name="edition" id="edStandard" value="standard" checked>
               <label for="edStandard"><span class="ed-name">VocaFR</span> <span class="ed-meta">4,92 Mo · 6 voix</span></label>
               <input type="radio" name="edition" id="edFlash" value="flash">
-              <label for="edFlash"><span class="ed-name">VocaFR Lite</span> <span class="ed-meta" id="flashMeta">3,15 Mo · bientôt</span></label>
+              <label for="edFlash"><span class="ed-name">VocaFR Lite</span> <span class="ed-meta" id="flashMeta">3,14 Mo · 4 voix</span></label>
             </div>
 
             <div class="preset-wrap">
@@ -57,7 +57,7 @@
           </div>
 
           <div class="flash-notice" id="flashNotice" role="status" aria-live="polite" hidden>
-            VocaFR Lite (3,15 Mo, 4 voix) est en cours d'entraînement. L'écoute reste active sur VocaFR.
+            VocaFR Lite (3,14 Mo, 4 voix) est indisponible sur cet hébergement. L'écoute reste active sur VocaFR.
           </div>
 
           <div class="voice-strip" id="voiceStrip" role="radiogroup" aria-label="Sélection de la voix"></div>
@@ -110,7 +110,7 @@
       <div class="container">
         <div class="section-head">
           <h2 id="voixTitle">Six voix françaises distinctes</h2>
-          <p class="section-intro">Trois voix féminines et trois voix masculines construites sur une chaîne 100 % libre d'usage commercial, normalisées à niveau égal et réparties sur une tessiture de 96 Hz à 235 Hz.</p>
+          <p class="section-intro">Trois voix féminines et trois voix masculines construites sur une chaîne 100 % libre d'usage commercial, normalisées à niveau égal et réparties sur une tessiture de 96 Hz à 235 Hz. Quatre d'entre elles sont également embarquées dans la version VocaFR Lite (3,14 Mo).</p>
         </div>
 
         <div class="roster-list" id="rosterList"></div>
@@ -130,14 +130,14 @@
               <tr>
                 <th scope="col">Caractéristique</th>
                 <th scope="col">VocaFR</th>
-                <th scope="col">VocaFR Lite <span class="col-note" id="flashColNote">(bientôt)</span></th>
+                <th scope="col">VocaFR Lite</th>
               </tr>
             </thead>
             <tbody>
               <tr>
                 <th scope="row">Taille du fichier unique</th>
                 <td class="num">4,92 Mo</td>
-                <td class="num">3,15 Mo</td>
+                <td class="num">3,14 Mo</td>
               </tr>
               <tr>
                 <th scope="row">Voix incluses (24 kHz)</th>
@@ -145,19 +145,19 @@
                 <td>Camille, Sophie, David, Bruno</td>
               </tr>
               <tr>
-                <th scope="row">Vitesse sur CPU bureau (JS pur)</th>
-                <td class="num">14 à 20× temps réel</td>
-                <td class="num">18 à 25× temps réel</td>
+                <th scope="row">Vitesse CPU bureau (WASM SIMD / JS pur)</th>
+                <td class="num">~53× / ~23× temps réel</td>
+                <td class="num">~79× / ~34× temps réel</td>
               </tr>
               <tr>
-                <th scope="row">Erreur phonémique (5 000 phrases)</th>
-                <td class="num">PER 0,10 % · 272 / 272 cas de référence</td>
-                <td class="num">PER 0,11 % · 271 / 272 cas de référence</td>
+                <th scope="row">Précision phonémique (5 000 phrases)</th>
+                <td class="num">PER 0,09 % · 99,75 % liaisons conformes</td>
+                <td class="num">PER 0,10 % · 99,75 % liaisons conformes</td>
               </tr>
               <tr>
                 <th scope="row">Dépendances à l'exécution</th>
-                <td>Aucune (JavaScript pur)</td>
-                <td>Aucune (JavaScript pur)</td>
+                <td>Aucune (JS pur + module WASM 16 Ko optionnel)</td>
+                <td>Aucune (JS pur + module WASM 16 Ko optionnel)</td>
               </tr>
               <tr>
                 <th scope="row">Licence (modèle, voix, code)</th>
@@ -189,8 +189,8 @@
           </article>
 
           <article class="pillar">
-            <h3>Vocodeur harmonique léger en JavaScript</h3>
-            <p>Un train d'impulsions calé sur la hauteur de la voix est filtré par des enveloppes spectrales prédites par le modèle, avec convolution linéaire et FFT complexes compactées. Une fois en cache, le moteur s'initialise en quelques dizaines de millisecondes dans un Web Worker.</p>
+            <h3>Vocodeur harmonique léger en JS et WASM SIMD</h3>
+            <p>Un train d'impulsions calé sur la hauteur de la voix est filtré par des enveloppes spectrales prédites par le modèle, avec convolution linéaire et FFT compactées. Un micro-module WebAssembly SIMD128 optionnel de 16 Ko (repli automatique en JS pur) accélère la synthèse jusqu'à 79× temps réel dès l'initialisation en quelques millisecondes.</p>
           </article>
         </div>
 
@@ -205,7 +205,7 @@
 
 worker<span class="tok-punc">.</span><span class="tok-fn">postMessage</span><span class="tok-punc">({</span>
   <span class="tok-prop">type</span><span class="tok-punc">:</span> <span class="tok-str">"load"</span><span class="tok-punc">,</span> <span class="tok-prop">edition</span><span class="tok-punc">:</span> <span class="tok-str">"standard"</span><span class="tok-punc">,</span> <span class="tok-prop">loadToken</span><span class="tok-punc">:</span> <span class="tok-num">1</span><span class="tok-punc">,</span>
-  <span class="tok-prop">url</span><span class="tok-punc">:</span> <span class="tok-str">"./assets/vocafr-standard.gguf"</span><span class="tok-punc">,</span>
+  <span class="tok-prop">url</span><span class="tok-punc">:</span> <span class="tok-str">"./assets/vocafr-standard.gguf"</span><span class="tok-punc">,</span> <span class="tok-com">// ou "./assets/vocafr-lite.gguf"</span>
 <span class="tok-punc">});</span>
 
 worker<span class="tok-punc">.</span>onmessage <span class="tok-punc">= ({</span> data <span class="tok-punc">}) =&gt; {</span>

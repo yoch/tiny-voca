@@ -91,7 +91,8 @@ let currentEdition = "standard";
 let activeLoadToken = 0;
 let selectedVoice = "camille";
 let generatedVoice = "camille";
-let flashAvailable = false;
+let flashAvailable = null;
+let flashCheckPromise = null;
 let requestId = 0;
 let activeId = 0;
 let pendingSpeak = null;
@@ -545,17 +546,24 @@ async function checkFlashAvailable() {
     flashAvailable = false;
   }
   if (flashAvailable) {
-    flashMeta.textContent = "3,15 Mo · 4 voix";
+    flashMeta.textContent = "3,14 Mo · 4 voix";
     if (flashColNote) flashColNote.hidden = true;
+  } else {
+    flashMeta.textContent = "3,14 Mo · indisponible";
   }
+  return flashAvailable;
 }
 
-function selectEdition(ed) {
-  if (ed === "flash" && !flashAvailable) {
-    flashNotice.hidden = false;
-    edStandard.checked = true;
-    currentEdition = "standard";
-    return;
+async function selectEdition(ed) {
+  if (ed === "flash") {
+    const avail = flashAvailable === null && flashCheckPromise ? await flashCheckPromise : Boolean(flashAvailable);
+    if (!avail) {
+      flashNotice.hidden = false;
+      edStandard.checked = true;
+      currentEdition = "standard";
+      return;
+    }
+    if (!edFlash.checked) return; // User switched back while HEAD probe was in flight
   }
   flashNotice.hidden = true;
   if (player && player.playing) stopPlayback(false);
@@ -648,7 +656,8 @@ worker.onmessage = ({ data }) => {
     if (lastBlobUrl) URL.revokeObjectURL(lastBlobUrl);
     lastBlobUrl = URL.createObjectURL(encodeWav(data.audio, data.sampleRate));
     downloadLink.href = lastBlobUrl;
-    downloadLink.download = `vocafr-${generatedVoice}.wav`;
+    const prefix = currentEdition === "flash" ? "vocafr-lite" : "vocafr";
+    downloadLink.download = `${prefix}-${generatedVoice}.wav`;
     downloadLink.hidden = false;
     drawStage(currentProgress());
     if (player) player.end();
@@ -703,12 +712,12 @@ speedRange.addEventListener("input", () => {
   speedOut.textContent = `${Number(speedRange.value).toFixed(2).replace(".", ",")}×`;
 });
 
-edStandard.addEventListener("change", () => { if (edStandard.checked) selectEdition("standard"); });
-edFlash.addEventListener("change", () => { if (edFlash.checked) selectEdition("flash"); });
+edStandard.addEventListener("change", () => (edStandard.checked ? selectEdition("standard") : undefined));
+edFlash.addEventListener("change", () => (edFlash.checked ? selectEdition("flash") : undefined));
 
 renderVoiceStrip(EDITIONS.standard.voices);
 renderRoster();
 syncCanvasSize();
-// Start Standard load immediately in parallel with Flash availability HEAD probe!
-checkFlashAvailable();
+// Start Standard load immediately in parallel with Lite availability HEAD probe!
+flashCheckPromise = checkFlashAvailable();
 selectEdition("standard");
