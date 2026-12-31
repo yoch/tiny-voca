@@ -41,7 +41,7 @@ ALIGNER_MODEL = "facebook/wav2vec2-lv-60-espeak-cv-ft"
 ALIGNER_RATE = 16000
 ALIGNER_STRIDE = 320          # samples at 16 kHz: 20 ms
 ALIGNER_CENTER = 200          # a frame's centre: 12.5 ms after its start
-ALIGNMENT_VERSION = 6
+ALIGNMENT_VERSION = 7
 PAUSING = (",", ".", "?", "!", ";", ":", "—", "…")
 # Every inventory phone is a label of the recogniser (checked when it loads);
 # only the unknown-phone token needs a stand-in.
@@ -730,6 +730,25 @@ class PhoneRecognizer:
             return self.model(values).logits[0].float().log_softmax(-1).cpu().numpy()
 
 
+def max_pause_onset_gap(symbols, durations, phone_onsets):
+    """Maximum positive gap (frames) from an interior non-zero pause end to the next phone onset."""
+    phones_idx = [i for i, s in enumerate(symbols) if s in PHONE_SET or s == UNK]
+    if len(phones_idx) != len(phone_onsets):
+        return 0
+    dur_arr = np.asarray(durations, dtype=np.int64)
+    dur_ends = np.cumsum(dur_arr)
+    max_gap = 0
+    for k in range(len(phones_idx) - 1):
+        left_i, right_i = phones_idx[k], phones_idx[k + 1]
+        if right_i == left_i + 1:
+            continue
+        if int(dur_arr[left_i + 1:right_i].sum()) > 0:
+            gap = int(phone_onsets[k + 1]) - int(dur_ends[right_i - 1])
+            if gap > max_gap:
+                max_gap = gap
+    return int(max_gap)
+
+
 def align_utterance(recognizer, phonemized, wave, voiced, config, settings,
                     norm_text=None, raw_text=None, isolated_ends_with=None, return_phonemized=False):
     """Return ``(durations, qc)`` (or ``(durations, qc, phonemized, dropped)``) for one recording."""
@@ -776,35 +795,29 @@ def align_utterance(recognizer, phonemized, wave, voiced, config, settings,
     # Flag pause-to-onset gap using the exact same onset calculation as assemble().
     phones_idx = [i for i, s in enumerate(symbols) if s in PHONE_SET or s == UNK]
     if len(phones_idx) == len(spans):
-        dur_ends = np.cumsum(durations)
         starts_f, _ = _phone_onsets_and_keeps(spans, frames, config.hop, config.sample_rate, settings)
-        max_pause_onset_gap = 0
-        for k in range(len(phones_idx) - 1):
-            left_i, right_i = phones_idx[k], phones_idx[k + 1]
-            if right_i == left_i + 1:
-                continue
-            pause_dur = int(durations[left_i + 1:right_i].sum())
-            if pause_dur > 0:
-                pause_end_f = int(dur_ends[right_i - 1])
-                gap = int(starts_f[k + 1]) - pause_end_f
-                if gap > max_pause_onset_gap:
-                    max_pause_onset_gap = gap
-        qc["max_pause_onset_gap_frames"] = int(max_pause_onset_gap)
+        qc["max_pause_onset_gap_frames"] = max_pause_onset_gap(symbols, durations, starts_f)
+        qc["_phone_onsets"] = [int(x) for x in starts_f]
 
     if lattice_info is not None:
         if lattice_info.get("acoustic_edits"):
             qc["acoustic_edits"] = lattice_info["acoustic_edits"]
         if lattice_info.get("reject_reasons"):
             qc["lattice_reject_reasons"] = lattice_info["reject_reasons"]
+        if lattice_info.get("sites"):
+            qc["lattice_sites"] = lattice_info["sites"]
     elif dropped:
         qc["dropped_ghost_liaisons"] = dropped
 
+    if settings.check_numeric_mismatch:
+        qc["numeric_mismatch_checked"] = True
     if numeric_mismatch:
         qc["text_audio_mismatch"] = numeric_mismatch
 
     # 3. Generic 1-pass Forward-Backward unexplained-consonant / divergence QC gate.
     if settings.detect_divergences:
         from .align_lattice import detect_unexplained_divergences
+        qc["divergences_checked"] = True
         div = detect_unexplained_divergences(
             symbols, log_probs, recognizer, spans=spans, durations=durations,
             hop=config.hop, sample_rate=config.sample_rate,
@@ -819,6 +832,8 @@ def align_utterance(recognizer, phonemized, wave, voiced, config, settings,
             qc["speech_in_pause"] = div["speech_in_pause"][:10]
         if div["text_glitches"]:
             qc["text_glitches"] = div["text_glitches"][:10]
+        if "cons_hit_frames" in div:
+            qc["_ctc_cons_hit_frames"] = div["cons_hit_frames"]
 
     if return_phonemized:
         return durations.tolist(), qc, phonemized, dropped

@@ -81,35 +81,45 @@ def banded_viterbi(scores, starts, ends, band):
 def refine(items, config, device="cuda", iterations=2, band=4, steps=3000, batch=256, window=128,
            prior_scale=0.5, seed=20261113, log=print):
     """Refine durations for ``items``: dicts with ``symbols``, ``durations``,
-    ``mel`` (float tensor [frames, n_mels]), ``speaker`` (int) and ``group``
-    (hex text hash; both voices of a sentence share a fold).
+    ``mel`` (float tensor [frames, n_mels]), ``speaker`` (int), ``group``
+    (hex text hash; all voices of a sentence share a fold), and optional
+    ``eval_only`` (bool; validation/test recordings are NEVER used to train
+    the boundary classifier and are instead re-timed using the mean log-posterior
+    of the train-fitted fold classifiers).
 
     Returns one list of per-utterance duration lists per iteration.
     """
     generator = torch.Generator().manual_seed(seed)
     torch.manual_seed(seed)
-    # Two-fold cross-fitting by sentence: a recording is re-timed only by a
-    # classifier that never saw it (or the other voice's reading of its text),
-    # so the classifier cannot simply reproduce the labels it was given.
-    fold = np.array([int(str(item["group"])[:8], 16) % 2 for item in items])
+    # Two-fold cross-fitting strictly over train items (eval_only=False):
+    # fold 0, fold 1 = train folds; fold 2 = eval_only (validation/test), never trained on!
+    fold = np.array([
+        2 if item.get("eval_only", False) else (int(str(item["group"])[:8], 16) % 2)
+        for item in items
+    ])
     order = np.argsort(fold, kind="stable")
     items = [items[i] for i in order]
     fold = fold[order]
     lengths = [int(item["mel"].shape[0]) for item in items]
     offsets = np.concatenate(([0], np.cumsum(lengths)))
-    split = int(offsets[int((fold == 0).sum())])
-    if min(split, offsets[-1] - split) <= 2 * window:
+    n_f0 = int((fold == 0).sum())
+    n_f1 = int((fold == 1).sum())
+    split = int(offsets[n_f0])
+    train_end = int(offsets[n_f0 + n_f1])
+    if min(split, train_end - split) <= 2 * window:
         raise ValueError("too few recordings for cross-fitted refinement")
     mel = ((torch.cat([item["mel"] for item in items]) - config.mel_mean) / config.mel_scale).to(device)
     speaker = torch.cat([torch.full((n,), int(item["speaker"]), dtype=torch.long) for item, n in zip(items, lengths)]).to(device)
     reference = [np.asarray(item["durations"], dtype=np.int64) for item in items]
     current = [d.copy() for d in reference]
+    eval_indices = np.flatnonzero(fold == 2)
     results = []
     for iteration in range(iterations):
         labels = torch.from_numpy(np.concatenate([frame_labels(item["symbols"], d) for item, d in zip(items, current)])).to(device)
         refined, moved, agree = [None] * len(items), [], []
+        eval_scores_sum = {int(idx): None for idx in eval_indices}
         for held_out in (0, 1):
-            low_train, high_train = (split, int(offsets[-1])) if held_out == 0 else (0, split)
+            low_train, high_train = (split, train_end) if held_out == 0 else (0, split)
             model = FrameClassifier(config.n_mels, len(config.speakers)).to(device)
             optimizer = torch.optim.AdamW(model.parameters(), lr=2e-3, weight_decay=1e-2)
             schedule = torch.optim.lr_scheduler.OneCycleLR(optimizer, max_lr=2e-3, total_steps=steps)
@@ -141,9 +151,27 @@ def refine(items, config, device="cuda", iterations=2, band=4, steps=3000, batch
                     durations[active] = banded_viterbi(scores[:, classes], ends - original[active], ends, band)
                     refined[number] = durations
                     moved.append(np.abs(np.cumsum(durations)[active][:-1] - np.cumsum(now)[active][:-1]))
+                for number in eval_indices:
+                    low, high = int(offsets[number]), int(offsets[number + 1])
+                    logits = model(mel[low:high][None], speaker[low:high][None])[0]
+                    scores = (logits.log_softmax(-1) - prior_scale * prior).cpu().numpy().astype(np.float64)
+                    prev = eval_scores_sum[int(number)]
+                    eval_scores_sum[int(number)] = scores if prev is None else (prev + scores)
+        for number in eval_indices:
+            item = items[number]
+            original, now = reference[number], current[number]
+            scores = 0.5 * eval_scores_sum[int(number)]
+            active = np.flatnonzero(original > 0)
+            ends = np.cumsum(original)[active]
+            classes = [symbol_class(item["symbols"][i]) for i in active]
+            durations = np.zeros_like(original)
+            durations[active] = banded_viterbi(scores[:, classes], ends - original[active], ends, band)
+            refined[number] = durations
+            moved.append(np.abs(np.cumsum(durations)[active][:-1] - np.cumsum(now)[active][:-1]))
         shift = np.concatenate(moved) if moved else np.zeros(1)
         log(f"refine iteration={iteration + 1} held_out_frame_accuracy={np.mean(agree):.4f} "
-            f"boundary_shift_mean={shift.mean():.3f} unchanged={np.mean(shift == 0):.3f} max={shift.max()}")
+            f"boundary_shift_mean={shift.mean():.3f} unchanged={np.mean(shift == 0):.3f} max={shift.max()} "
+            f"train_items={n_f0 + n_f1} eval_only_items={len(eval_indices)}")
         current = refined
         restored = [None] * len(items)
         for position, source in enumerate(order):

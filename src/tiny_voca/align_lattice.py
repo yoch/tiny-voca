@@ -34,7 +34,7 @@ import numpy as np
 
 from .text import PHONE_SET, SP, SYMBOL_TO_ID, UNK, VOWEL_SET, Phonemized
 
-LATTICE_RULES_VERSION = "v1.2-lattice-2"
+LATTICE_RULES_VERSION = "v1.2-lattice-3"
 
 VOWEL_OR_GLIDE = (VOWEL_SET | frozenset(("j", "w", "ɥ"))) & frozenset(SYMBOL_TO_ID)
 _NASAL_VOWELS = frozenset(("ɑ̃", "ɛ̃", "ɔ̃", "œ̃"))
@@ -104,6 +104,11 @@ OBLIGATORY_LIAISON_WORDS = frozenset(OBLIGATORY_LIAISON_CONSONANT)
 
 # Vowel-initial French month names where "six"/"dix" preserve /s/ ("le six avril" -> /sis avʁil/).
 _VOWEL_MONTHS_FR = frozenset({"avril", "août", "octobre"})
+
+# Vowel-initial prepositions/conjunctions after which numerals ("deux", "trois", "six", "dix",
+# and hyphenated compounds like "vingt-six à", "quatre-vingt-dix en") stand standalone/pronominally
+# and NEVER have obligatory liaison (e.g. "14/07/2026 à 18h25", "19,90 € en seconde classe").
+_NON_OBLIG_RIGHT_NUM = frozenset({"à", "en", "au", "aux", "avec", "entre", "avant", "après", "et", "ou"})
 
 # Coordinating conjunctions that block obligatory liaison / absent->present insertions,
 # while STILL allowing lexical coda voicing checks (e.g. "plus ou moins" /plys/ vs /plyz/).
@@ -254,6 +259,7 @@ def rules_fingerprint() -> str:
         "obligatory": dict(sorted(OBLIGATORY_LIAISON_CONSONANT.items())),
         "never_liaison": sorted(NEVER_LIAISON_WORDS),
         "vowel_months": sorted(_VOWEL_MONTHS_FR),
+        "non_oblig_right_num": sorted(_NON_OBLIG_RIGHT_NUM),
         "coord_right": sorted(_COORD_RIGHT),
         "forbidden_right": sorted(_FORBIDDEN_LIAISON_RIGHT),
         "y_vowel_allow": sorted(_Y_VOWEL_ALLOW_LIAISON),
@@ -663,14 +669,14 @@ def build_pronunciation_slots(
         right_orth = orth_map[wi + 1] if wi + 1 < len(orth_map) else None
         right_raw = raw_orth_map[wi + 1] if wi + 1 < len(raw_orth_map) else None
         is_sentence_start = (wi == 0) or any(sym in (".", "!", "?", "…") for sym in symbols[pwords[wi - 1][1]:w_start])
-        # Mid-sentence capitalized proper name (e.g. "Eidos", "Niklas", "Bigras", "Bacchus", "Senlis", "Long Island"):
-        # NEVER run productive French liaison insertion on proper names (5/5 audited -s names were voiceless /s/, not /z/!).
+        # Mid-sentence capitalized proper name or ALL-CAPS token (e.g. "Eidos", "EIDOS", "Niklas",
+        # "Bigras", "Bacchus", "Senlis", "Long Island"): NEVER run productive French liaison
+        # insertion on proper names (5/5 audited -s names were voiceless /s/, not /z/!).
         raw_stem = _strip_elision_prefix(raw_full) if raw_full else ""
         is_mid_proper_name = (
             not is_sentence_start
             and bool(raw_stem)
             and raw_stem[0].isupper()
-            and not raw_stem.isupper()
         )
 
         if orth in NEVER_LIAISON_WORDS or len(base_phones) == 0:
@@ -688,11 +694,13 @@ def build_pronunciation_slots(
         if orth not in OBLIGATORY_LIAISON_CONSONANT and hyph_tail in ("un", "deux", "trois", "six", "dix"):
             oblig_key = hyph_tail
         is_date_six_dix = (oblig_key in ("six", "dix") and right_stem in _VOWEL_MONTHS_FR)
+        is_standalone_num_before_prep = (oblig_key in ("deux", "trois", "six", "dix") and right_stem in _NON_OBLIG_RIGHT_NUM)
         is_pronominal_optional = (
             (orth == "un" and orth_full in ("l'un", "l’un"))
             or (orth == "leurs" and prev_orth in _PRONOMINAL_PREV_LEURS)
             or (orth in ("nous", "vous") and prev_orth in _PRONOMINAL_PREV_NOUS_VOUS)
             or (oblig_key in ("deux", "trois", "six", "dix") and prev_orth in _PRONOMINAL_PREV_NUM)
+            or is_standalone_num_before_prep
         )
         req_oblig_c = OBLIGATORY_LIAISON_CONSONANT.get(oblig_key, "")
         is_oblig = bool(req_oblig_c) and not disj and not is_date_six_dix and not is_pronominal_optional and not is_mid_proper_name
@@ -728,6 +736,26 @@ def build_pronunciation_slots(
                     cons = alt_ph[-1] if has_l else g2p_cons
                     kind = "liaison_present" if has_l else "liaison_absent"
                     _add_var(alt_ph, kind, has_l, cons)
+
+        # 1b. Hyphenated compound numerals ending in -six / -dix (e.g. "vingt-six ans",
+        # "quatre-vingt-dix euros", "le vingt-six avril"): ALWAYS build the exact same
+        # 3-variant set {stem, stem+s, stem+z} at constant stem regardless of whether G2P
+        # emitted Ø, /s/, or /z/, preserving G2P as g2p_index=0 and its stress.
+        elif "-" in orth and hyph_tail in ("six", "dix") and not is_mid_proper_name and len(base_phones) >= 2:
+            stem = base_phones[:-1] if base_phones[-1] in ("s", "z") else base_phones
+            all_seqs = (stem, stem + ("s",), stem + ("z",))
+            g2p_has_liaison = len(base_phones) > len(stem)
+            g2p_cons = base_phones[-1] if g2p_has_liaison else "z"
+            _add_var(base_phones, "g2p", g2p_has_liaison, g2p_cons)
+            for alt_ph in all_seqs:
+                if alt_ph == base_phones:
+                    continue
+                has_l = len(alt_ph) > len(stem)
+                if disj and has_l and not g2p_has_liaison:
+                    continue
+                cons = alt_ph[-1] if has_l else "z"
+                kind = "liaison_present" if has_l else "liaison_absent"
+                _add_var(alt_ph, kind, has_l, cons)
 
         # 2. Exact whole-word atomic n-liaison pairs (bon, moyen, ancien, un, mon, ton, son, on, en, bien, ...)
         elif (orth in ATOMIC_N_LIAISON_PAIRS or hyph_tail == "un") and not is_mid_proper_name:
@@ -1062,14 +1090,25 @@ def resolve_pronunciation_lattice(
         tau = tau_present if (winner.has_liaison or slot.is_obligatory or slot.forbids_liaison) else float(tau_absent)
 
         site_rec = {
+            "word_index": slot.word_index,
             "word": slot.orth,
+            "variants": [list(v.phones) for v in slot.variants],
             "g2p": list(g2p_var.phones),
             "winner": list(winner.phones),
             "has_liaison": winner.has_liaison,
             "consonant": cons,
+            "presence_margin": round(margin, 2) if math.isfinite(margin) else 999.0,
             "margin": round(margin, 2) if math.isfinite(margin) else 999.0,
             "tau": tau,
+            "voicing_margin": None,
+            "vowel_margin": None,
+            "p_insert": None,
             "obligatory": slot.is_obligatory,
+            "forbids_liaison": slot.forbids_liaison,
+            "outcome": "pending",
+            "proposed_edit": None,
+            "applied_edit": None,
+            "abandoned_due_to_reject": False,
         }
 
         if margin < tau:
@@ -1138,6 +1177,47 @@ def resolve_pronunciation_lattice(
                     final_chosen[s_idx] = win_v
                     site_rec["winner"] = list(winner.phones)
 
+        # Stage 2b: One-sided anti-lexical-coda hijack guard on non-obligatory productive
+        # Ø -> z (for -s/-x/-z) and Ø -> t (for -d) insertions not already resolved by a
+        # multi-coda Stage 2 voicing check. Blocks bogus voiceless /s/ -> /z/ (e.g. "Eidos arrive",
+        # "Johannes est", "Salinas est", "L'épipactis à") and voiced /d/ -> /t/ ("Goddard est")
+        # ONLY when raw unpooled emissions favor the opposite lexical coda by >= tau_voicing (2.0 nats).
+        # Never touches obligatory liaisons ("les amis", "nous avons") or true French optional liaisons.
+        if (
+            win_v != slot.g2p_index
+            and winner.kind == "liaison_present"
+            and not slot.is_obligatory
+            and site_rec["voicing_margin"] is None
+            and len(winner.phones) >= 2
+        ):
+            s_orth_low = _strip_elision_prefix(slot.orth.lower())
+            opp_coda = None
+            if winner.phones[-1] == "z" and s_orth_low.endswith(("s", "x", "z")):
+                opp_coda = "s"
+            elif winner.phones[-1] == "t" and s_orth_low.endswith("d"):
+                opp_coda = "d"
+            if opp_coda is not None:
+                alt_phones = winner.phones[:-1] + (opp_coda,)
+                alt_var = Variant(phones=alt_phones, stress=winner.stress, kind="lexical_alt",
+                                  has_liaison=True, consonant=opp_coda)
+                cmp_slots = [
+                    Slot(sl.word_index, sl.orth, sl.sym_start, sl.sym_end,
+                         (winner, alt_var) if i == s_idx else (sl.variants[chosen[i]],),
+                         g2p_index=0, is_obligatory=sl.is_obligatory)
+                    for i, sl in enumerate(slots)
+                ]
+                u_lia, _ = lattice_viterbi(lp_raw, cmp_slots, recognizer, forbidden={s_idx: {1}})
+                u_alt, _ = lattice_viterbi(lp_raw, cmp_slots, recognizer, forbidden={s_idx: {0}})
+                if math.isfinite(u_lia) and math.isfinite(u_alt):
+                    vm = float(u_lia - u_alt)
+                    site_rec["voicing_margin"] = round(vm, 2)
+                    if vm <= -tau_voicing:
+                        site_rec["outcome"] = "rejected_opposite_voicing_coda"
+                        reject_set.add("lexical_coda_voicing_mismatch")
+                        final_chosen[s_idx] = slot.g2p_index
+                        info["sites"].append(site_rec)
+                        continue
+
         # Reject a forbidden liaison before h-aspiré / disjunctive noun if audio actually spoke it
         # (e.g. "six héros" with G2P /siz/ AND spoken /siz eʁo/).
         if slot.forbids_liaison and winner.has_liaison:
@@ -1191,20 +1271,30 @@ def resolve_pronunciation_lattice(
         else:
             site_rec["outcome"] = "accepted"
             if win_v != slot.g2p_index:
-                edits.append({
+                edit_obj = {
+                    "word_index": slot.word_index,
                     "word": slot.orth,
                     "g2p": list(g2p_var.phones),
                     "spoken": list(winner.phones),
                     "kind": winner.kind,
                     "consonant": site_rec["consonant"],
                     "margin": site_rec["margin"],
-                })
+                    "voicing_margin": site_rec["voicing_margin"],
+                    "vowel_margin": site_rec["vowel_margin"],
+                }
+                site_rec["proposed_edit"] = edit_obj
+                edits.append(edit_obj)
         info["sites"].append(site_rec)
 
     info["reject_reasons"] = sorted(reject_set)
     info["acoustic_edits"] = edits
 
     if reject_set or not edits:
+        if reject_set:
+            for srec in info["sites"]:
+                if isinstance(srec, dict) and srec.get("proposed_edit") is not None:
+                    srec["applied_edit"] = None
+                    srec["abandoned_due_to_reject"] = True
         return phonemized, info
 
     new_symbols: list[str] = []
@@ -1225,7 +1315,16 @@ def resolve_pronunciation_lattice(
     for s, st in zip(new_symbols, new_stress):
         if st != 0 and s not in VOWEL_SET:
             info["reject_reasons"] = sorted(set(info["reject_reasons"]) | {"invalid_edit_stress"})
+            for srec in info["sites"]:
+                if isinstance(srec, dict) and srec.get("proposed_edit") is not None:
+                    srec["applied_edit"] = None
+                    srec["abandoned_due_to_reject"] = True
             return phonemized, info
+
+    for srec in info["sites"]:
+        if isinstance(srec, dict) and srec.get("proposed_edit") is not None:
+            srec["applied_edit"] = srec["proposed_edit"]
+            srec["abandoned_due_to_reject"] = False
 
     updated = Phonemized(
         tuple(new_symbols),
@@ -1531,43 +1630,67 @@ def detect_unexplained_divergences(
 
     # 3. Speech-in-pause check using exact recognizer frame-center geometry (t*20ms + 12.5ms)
     # and requiring CONSECUTIVE consonant hits (not scattered noise).
-    if durations is not None and len(durations) == len(symbols) and class_lp:
-        from .align import ALIGNER_CENTER, ALIGNER_RATE, ALIGNER_STRIDE
+    if class_lp:
         max_cons_lp = np.max(np.stack(list(class_lp.values()), axis=0), axis=0)
         max_cons_p = np.exp(max_cons_lp)
-        ctc_centers_s = (np.arange(T, dtype=np.float64) * ALIGNER_STRIDE + ALIGNER_CENTER) / ALIGNER_RATE
-        dur_arr = np.asarray(durations, dtype=np.int64)
-        ends = np.cumsum(dur_arr)
-        starts = ends - dur_arr
-        sec_per_acoustic = hop / float(sample_rate)
-
-        for idx, (sym, st_f, en_f) in enumerate(zip(symbols, starts, ends)):
-            if sym in PHONE_SET or sym == UNK or (en_f - st_f) < 6:
-                continue
-            # Trim 15 ms margin on each edge of the pause so neighboring phone edges never bleed in.
-            t0_s = st_f * sec_per_acoustic + 0.015
-            t1_s = en_f * sec_per_acoustic - 0.015
-            if t1_s <= t0_s:
-                continue
-            inside = np.flatnonzero((ctc_centers_s >= t0_s) & (ctc_centers_s <= t1_s))
-            if len(inside) < min_speech_in_pause_frames:
-                continue
-            flags = max_cons_p[inside] >= min_speech_in_pause_prob
-            # Find longest consecutive run of True in flags
-            max_run = cur = 0
-            for f in flags:
-                if f:
-                    cur += 1
-                    if cur > max_run:
-                        max_run = cur
-                else:
-                    cur = 0
-            if max_run >= min_speech_in_pause_frames:
-                out["speech_in_pause"].append({
-                    "token_index": idx, "symbol": sym, "frames": int(en_f - st_f),
-                    "consec_hits": int(max_run), "max_p": round(float(max_cons_p[inside].max()), 3),
-                })
+        hit_frames = np.flatnonzero(max_cons_p >= min_speech_in_pause_prob)
+        out["cons_hit_frames"] = [int(t) for t in hit_frames]
+        if durations is not None and len(durations) == len(symbols):
+            sip = speech_in_pause_from_hits(
+                symbols, durations, out["cons_hit_frames"], hop, sample_rate,
+                min_frames=min_speech_in_pause_frames, max_cons_p=max_cons_p,
+            )
+            if sip:
+                out["speech_in_pause"] = sip
                 reasons.add("speech_in_pause")
 
     out["reject_reasons"] = sorted(reasons)
     return out
+
+
+def speech_in_pause_from_hits(
+    symbols: tuple[str, ...] | list[str],
+    durations: list[int] | np.ndarray,
+    cons_hit_frames: list[int],
+    hop: int = 256,
+    sample_rate: int = 24000,
+    min_frames: int = DEFAULT_MIN_SPEECH_IN_PAUSE_FRAMES,
+    max_cons_p: np.ndarray | None = None,
+) -> list[dict]:
+    """Recompute speech-in-pause hits for arbitrary (e.g. refined) durations from CTC consonant-hit frames."""
+    if not cons_hit_frames or len(durations) != len(symbols):
+        return []
+    from .align import ALIGNER_CENTER, ALIGNER_RATE, ALIGNER_STRIDE
+    hit_arr = np.asarray(sorted(cons_hit_frames), dtype=np.int64)
+    hit_centers_s = (hit_arr.astype(np.float64) * ALIGNER_STRIDE + ALIGNER_CENTER) / ALIGNER_RATE
+    dur_arr = np.asarray(durations, dtype=np.int64)
+    ends = np.cumsum(dur_arr)
+    starts = ends - dur_arr
+    sec_per_acoustic = hop / float(sample_rate)
+    found: list[dict] = []
+    for idx, (sym, st_f, en_f) in enumerate(zip(symbols, starts, ends)):
+        if sym in PHONE_SET or sym == UNK or (en_f - st_f) < 6:
+            continue
+        t0_s = st_f * sec_per_acoustic + 0.015
+        t1_s = en_f * sec_per_acoustic - 0.015
+        if t1_s <= t0_s:
+            continue
+        mask = (hit_centers_s >= t0_s) & (hit_centers_s <= t1_s)
+        in_frames = hit_arr[mask]
+        if len(in_frames) < min_frames:
+            continue
+        # Longest consecutive run of adjacent CTC frames (t, t+1, ...)
+        max_run = cur = 1
+        for a, b in zip(in_frames[:-1], in_frames[1:]):
+            if b == a + 1:
+                cur += 1
+                if cur > max_run:
+                    max_run = cur
+            else:
+                cur = 1
+        if max_run >= min_frames:
+            rec = {"token_index": idx, "symbol": sym, "frames": int(en_f - st_f), "consec_hits": int(max_run)}
+            if max_cons_p is not None:
+                rec["max_p"] = round(float(max_cons_p[in_frames].max()), 3)
+            found.append(rec)
+    return found

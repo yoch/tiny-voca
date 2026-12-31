@@ -21,13 +21,16 @@ from collections import Counter, defaultdict
 import concurrent.futures
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import time
 import numpy as np
 import torch
 
-from .align import ALIGNER_MODEL, AlignmentSettings, PhoneRecognizer, align_utterance, frame_energy_db, silence_mask
+from .align import (ALIGNER_MODEL, AlignmentSettings, PhoneRecognizer, align_utterance, frame_energy_db,
+                    max_pause_onset_gap, silence_mask)
+from .align_lattice import speech_in_pause_from_hits
 from .config import ANNOTATION_VERSION, Config
 from .g2p_fr import normalize_french_for_g2p
 from .journal import append, atomic_json, file_hash, recover
@@ -136,6 +139,192 @@ def summarize_offsets(collected):
     return summary
 
 
+def _require_nonneg_finite(qc, key):
+    if key not in qc:
+        raise ValueError(f"missing required QC metric {key!r} while its gate limit is active")
+    val = qc[key]
+    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val < 0:
+        raise ValueError(f"invalid required QC metric {key!r}: {val!r}")
+    return float(val)
+
+
+def _strip_internal_qc(qc):
+    return {k: v for k, v in qc.items() if not k.startswith("_")}
+
+
+def recompute_refined_qc(symbols, durations, qc_raw, wave, voiced, config, settings):
+    """Recompute all duration-dependent QC metrics on refined durations while keeping raw QC distinct."""
+    qc_eff = _strip_internal_qc(qc_raw)
+    dur_arr = np.asarray(durations, dtype=np.int64)
+    ends = np.cumsum(dur_arr)
+    starts = ends - dur_arr
+    voiced_bool = np.asarray(voiced) > 0.5
+    ph_durs = np.array([int(d) for s, d in zip(symbols, dur_arr) if s in PHONE_SET or s == UNK], dtype=np.int64)
+    if len(ph_durs):
+        qc_eff["max_phone_frames"] = int(ph_durs.max())
+        qc_eff["one_frame_phone_fraction"] = round(float((ph_durs == 1).mean()), 4)
+        qc_eff["tail_bunched_phones"] = int(sum(int(d) <= 2 for d in ph_durs[-5:])) if len(ph_durs) >= 5 else 0
+    qc_eff["leading_frames"] = int(dur_arr[0])
+    qc_eff["trailing_frames"] = int(dur_arr[-1])
+    qc_eff["max_sp_pause_frames"] = int(max((int(d) for s, d in zip(symbols, dur_arr) if s == SP), default=0))
+
+    def voiced_share(wanted):
+        total = hits = 0
+        for sym, st, en in zip(symbols, starts, ends):
+            if wanted(sym) and (en - st) >= 3:
+                total += int(en - st - 2)
+                hits += float(voiced_bool[st + 1:en - 1].sum())
+        return round(hits / total, 4) if total else None
+
+    pause = np.zeros(len(voiced_bool), dtype=bool)
+    for sym, st, en in zip(symbols, starts, ends):
+        if sym not in PHONE_SET and sym != UNK:
+            pause[st:en] = True
+    speech_sec = float((~pause).sum() * config.hop / config.sample_rate)
+    qc_eff["pause_frames"] = int(pause.sum())
+    qc_eff["phones_per_second"] = round(len(ph_durs) / max(speech_sec, 1e-6), 2)
+    qc_eff["vowel_voiced"] = voiced_share(lambda s: s in VOWEL_SET)
+    qc_eff["voiceless_voiced"] = voiced_share(lambda s: s in VOICELESS)
+    qc_eff["pause_voiced"] = round(float(voiced_bool[pause].mean()), 4) if pause.any() else None
+
+    lvl = frame_energy_db(wave, config.hop, settings.energy_window)
+    sil, _ = silence_mask(lvl, settings)
+    qc_eff["pause_level_db"] = round(float(lvl[pause].mean()), 1) if pause.any() else None
+    qc_eff["speech_level_db"] = round(float(np.percentile(lvl[~pause], 95)), 1) if (~pause).any() else None
+    qc_eff["overlong_silent_phones"] = sum(
+        1 for sym, st, en in zip(symbols, starts, ends)
+        if (sym in PHONE_SET or sym == UNK) and (en - st) >= 42 and int(sil[st:en].sum()) >= 12
+    )
+    if "_phone_onsets" in qc_raw:
+        qc_eff["max_pause_onset_gap_frames"] = max_pause_onset_gap(symbols, dur_arr, qc_raw["_phone_onsets"])
+    if "_ctc_cons_hit_frames" in qc_raw:
+        sip = speech_in_pause_from_hits(symbols, dur_arr, qc_raw["_ctc_cons_hit_frames"], config.hop, config.sample_rate)
+        div_reasons = [r for r in (qc_eff.get("divergence_reject_reasons") or ()) if r != "speech_in_pause"]
+        if sip:
+            qc_eff["speech_in_pause"] = sip[:10]
+            div_reasons = sorted(set(div_reasons) | {"speech_in_pause"})
+        else:
+            qc_eff.pop("speech_in_pause", None)
+        if div_reasons:
+            qc_eff["divergence_reject_reasons"] = div_reasons
+        else:
+            qc_eff.pop("divergence_reject_reasons", None)
+    return qc_eff
+
+
+def load_validated_raw_journal(journal_path, split_rows, excluded_texts, limits, require_provenance=False):
+    """Load and strictly validate a raw alignment journal before reusing any line.
+
+    Rejects duplicate IDs, foreign IDs, prefilled ok=True lines whose text_hash is
+    excluded, missing required QC metrics for active limits, and (when ``require_provenance``
+    is set) records without explicit ``reused_from`` origin metadata.
+    """
+    if not journal_path.exists():
+        return {}
+    expected_by_id = {row["id"]: row for row in split_rows}
+    done = {}
+    for record in recover(journal_path):
+        rid = record.get("id")
+        if not rid or rid not in expected_by_id:
+            raise ValueError(f"foreign or missing id {rid!r} in raw journal {journal_path}")
+        if rid in done:
+            raise ValueError(f"duplicate id {rid!r} in raw journal {journal_path}")
+        row = expected_by_id[rid]
+        if require_provenance and not record.get("reused_from"):
+            raise ValueError(f"prefilled raw journal record {rid!r} lacks explicit reused_from provenance")
+        if row["text_hash"] in excluded_texts:
+            if record.get("ok"):
+                raise ValueError(
+                    f"prefilled raw journal contains ok=True for excluded text_hash {row['text_hash']} (id={rid!r})"
+                )
+        elif record.get("ok"):
+            qc = record.get("qc")
+            if not isinstance(qc, dict):
+                raise ValueError(f"raw journal record {rid!r} has ok=True without valid qc dict")
+            if limits.get("max_pause_onset_gap_frames") is not None:
+                _require_nonneg_finite(qc, "max_pause_onset_gap_frames")
+            if limits.get("require_divergences_checked") and not qc.get("divergences_checked"):
+                raise ValueError(f"raw journal record {rid!r} missing divergences_checked=True while active")
+        done[rid] = record
+    return done
+
+
+def verify_completion_invariants(split, split_rows, accepted, rejected, excluded_texts, limits):
+    """Verify exact partition, uniqueness, exclusion compliance, and loader invariants before completion."""
+    src_by_id = {r["id"]: r for r in split_rows}
+    acc_ids = [r["id"] for r in accepted]
+    rej_ids = [r["id"] for r in rejected]
+    if len(set(acc_ids)) != len(acc_ids):
+        raise RuntimeError(f"duplicate accepted IDs in {split}")
+    if len(set(rej_ids)) != len(rej_ids):
+        raise RuntimeError(f"duplicate rejected IDs in {split}")
+    acc_set, rej_set = set(acc_ids), set(rej_ids)
+    if acc_set & rej_set:
+        raise RuntimeError(f"overlap between accepted and rejected IDs in {split}: {len(acc_set & rej_set)}")
+    if (acc_set | rej_set) != set(src_by_id):
+        raise RuntimeError(
+            f"manifest partition mismatch in {split}: expected {len(src_by_id)}, got {len(acc_set | rej_set)}"
+        )
+    for entry in accepted:
+        row = src_by_id[entry["id"]]
+        if entry["text_hash"] in excluded_texts:
+            raise RuntimeError(f"excluded text_hash {entry['text_hash']} leaked into accepted {split} ({entry['id']})")
+        if sum(entry["durations"]) != row["frames"] or len(entry["durations"]) != len(entry["tokens"]):
+            raise RuntimeError(f"duration/frame/token invariant failed for {entry['id']}")
+        if any(s not in (0, 1, 2) for s in entry["stress"]):
+            raise RuntimeError(f"invalid stress in accepted {entry['id']}")
+        reasons = gate(entry, limits)
+        if reasons:
+            raise RuntimeError(f"accepted entry {entry['id']} fails gate(): {reasons}")
+
+
+def migrate_raw_journal(src_dir, dst_dir, features_dir, selector_fn, reason, splits=SPLITS):
+    """Explicit, auditable selective migration of untouched raw lines from a completed alignment dir."""
+    src_dir, dst_dir, features_dir = Path(src_dir), Path(dst_dir), Path(features_dir)
+    src_meta_path = src_dir / "annotations.json"
+    if not src_meta_path.exists():
+        raise ValueError(f"cannot migrate from untracked directory without annotations.json: {src_dir}")
+    src_meta = json.loads(src_meta_path.read_text(encoding="utf-8"))
+    if not src_meta.get("complete"):
+        raise ValueError(f"cannot migrate from incomplete alignment directory: {src_dir}")
+    if (dst_dir / "annotations.json").exists():
+        raise FileExistsError(f"destination annotation directory already initialized: {dst_dir}")
+    (dst_dir / "raw").mkdir(parents=True, exist_ok=True)
+    origin_tag = {
+        "source_dir": str(src_dir.resolve()),
+        "source_fingerprint": src_meta["fingerprint"],
+        "source_alignment_version": src_meta["identity"]["alignment"].get("alignment_version"),
+        "source_lattice_rules_version": src_meta["identity"]["alignment"].get("lattice_rules_version"),
+        "source_lattice_rules_fingerprint": src_meta["identity"]["alignment"].get("lattice_rules_fingerprint"),
+        "reason": reason,
+    }
+    stats = {}
+    for sp in splits:
+        src_rows = {
+            r["id"]: r
+            for r in (json.loads(l) for l in (features_dir / f"{sp}.jsonl").read_text(encoding="utf-8").splitlines() if l.strip())
+        }
+        kept, skipped = 0, 0
+        out_lines = []
+        for rec in recover(src_dir / "raw" / f"{sp}.jsonl"):
+            rid = rec["id"]
+            row = src_rows.get(rid)
+            if row is None:
+                raise ValueError(f"foreign id {rid!r} in source journal {src_dir}/raw/{sp}.jsonl")
+            if selector_fn(row, rec):
+                skipped += 1
+            else:
+                tagged = dict(rec)
+                tagged["reused_from"] = origin_tag
+                out_lines.append(json.dumps(tagged, ensure_ascii=False))
+                kept += 1
+        (dst_dir / "raw" / f"{sp}.jsonl").write_text(("\n".join(out_lines) + "\n") if out_lines else "", encoding="utf-8")
+        stats[sp] = {"reused": kept, "to_realign": skipped}
+    manifest = {"origin": origin_tag, "splits": stats}
+    atomic_json(dst_dir / "migration_manifest.json", manifest)
+    return manifest
+
+
 def gate(row, limits):
     qc, reasons = row["qc"], []
     if row["unknown"]:
@@ -189,8 +378,12 @@ def gate(row, limits):
     if max_sp_pause is not None and qc.get("max_sp_pause_frames", 0) > max_sp_pause:
         reasons.append("overlong_sp_pause")
     max_gap = limits.get("max_pause_onset_gap_frames")
-    if max_gap is not None and qc.get("max_pause_onset_gap_frames", 0) > max_gap:
-        reasons.append("overlong_pause_onset_gap")
+    if max_gap is not None:
+        gap_val = _require_nonneg_finite(qc, "max_pause_onset_gap_frames")
+        if gap_val > max_gap:
+            reasons.append("overlong_pause_onset_gap")
+    if limits.get("require_divergences_checked") and not qc.get("divergences_checked"):
+        raise ValueError("missing required QC flag 'divergences_checked' while detect_divergences is active")
     if limits.get("reject_text_audio_mismatch") and qc.get("text_audio_mismatch"):
         reasons.append(f"text_audio_mismatch:{qc['text_audio_mismatch']}")
     for r in qc.get("lattice_reject_reasons") or ():
@@ -280,6 +473,7 @@ def main():
                                                     "max_tail_bunched_phones", "max_eos_frames", "max_sp_pause_frames",
                                                     "max_pause_onset_gap_frames", "reject_overlong_silent")}
     limits["reject_text_audio_mismatch"] = bool(args.check_numeric_mismatch)
+    limits["require_divergences_checked"] = bool(args.detect_divergences)
     limits["max_tokens"] = config.max_tokens
     excluded_texts: dict[str, str] = {}
     exclude_texts_sha256 = None
@@ -312,11 +506,24 @@ def main():
     fingerprint = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     args.output.mkdir(parents=True, exist_ok=True)
     metadata_path = args.output / "annotations.json"
+    migration_manifest_path = args.output / "migration_manifest.json"
+    is_migrated_seed = False
     if metadata_path.exists():
         if not args.resume:
             raise FileExistsError("annotation directory exists; use --resume or a new directory")
         if json.loads(metadata_path.read_text())["identity"] != identity:
             raise ValueError("front end, aligner, settings or sources changed: these annotations are stale; use a new directory")
+    else:
+        # Refuse to silently reuse an orphaned raw journal of unknown provenance!
+        existing_raw = [args.output / "raw" / (sp + ".jsonl") for sp in args.splits
+                        if (args.output / "raw" / (sp + ".jsonl")).exists()
+                        and (args.output / "raw" / (sp + ".jsonl")).stat().st_size > 0]
+        if existing_raw:
+            if not migration_manifest_path.exists():
+                raise ValueError(
+                    f"refusing to reuse orphaned raw journal without annotations.json or migration_manifest.json: {existing_raw[0]}"
+                )
+            is_migrated_seed = True
     atomic_json(metadata_path, {"identity": identity, "fingerprint": fingerprint, "complete": False})
     (args.output / "raw").mkdir(exist_ok=True)
 
@@ -358,7 +565,9 @@ def main():
     voicing = {}
     for split in args.splits:
         journal = args.output / "raw" / (split + ".jsonl")
-        done = {record["id"]: record for record in recover(journal)}
+        done = load_validated_raw_journal(
+            journal, rows[split], excluded_texts, limits, require_provenance=is_migrated_seed,
+        )
         pending = [row for row in rows[split] if row["id"] not in done]
         log(f"aligning {split}: {len(pending)} pending, {len(done)} done")
         with journal.open("a", encoding="utf-8") as stream:
@@ -457,7 +666,8 @@ def main():
                         item = torch.load(args.features / row["path"], map_location="cpu", weights_only=True)
                         eff_syms = _effective_phonemized(row, raw[split][row["id"]]).symbols
                         items.append({"symbols": eff_syms, "durations": raw[split][row["id"]]["durations"],
-                                      "mel": item["mel"], "speaker": config.speakers.index(row["speaker"]), "group": row["text_hash"]})
+                                      "mel": item["mel"], "speaker": config.speakers.index(row["speaker"]),
+                                      "group": row["text_hash"], "eval_only": (split != "train")})
                         owners.append((split, row["id"]))
                         owner_syms.append(list(eff_syms))
             log(f"refining {len(items)} alignments")
@@ -535,30 +745,25 @@ def main():
                 rejected.append(rej_rec)
                 continue
             durations = chosen[split][row["id"]]
-            qc_eff = dict(record["qc"])
+            qc_raw_clean = _strip_internal_qc(record["qc"])
             if args.stage != "ctc":
-                ph_durs = [d for s, d in zip(result.symbols, durations) if s in PHONE_SET or s == UNK]
-                if ph_durs:
-                    qc_eff["max_phone_frames"] = int(max(ph_durs))
-                    qc_eff["trailing_frames"] = int(durations[-1])
-                    qc_eff["tail_bunched_phones"] = int(sum(int(d) <= 2 for d in ph_durs[-5:])) if len(ph_durs) >= 5 else 0
-                qc_eff["max_sp_pause_frames"] = int(max((int(d) for s, d in zip(result.symbols, durations) if s == SP), default=0))
-                if limits.get("reject_overlong_silent"):
-                    item = torch.load(args.features / row["path"], map_location="cpu", weights_only=True)
-                    lvl = frame_energy_db(item["wave"].numpy(), config.hop, settings.energy_window)
-                    sil, _ = silence_mask(lvl, settings)
-                    ends = np.cumsum(durations)
-                    starts = ends - np.asarray(durations)
-                    qc_eff["overlong_silent_phones"] = sum(
-                        1 for sym, st, en in zip(result.symbols, starts, ends)
-                        if (sym in PHONE_SET or sym == UNK) and (en - st) >= 42 and int(sil[st:en].sum()) >= 12
-                    )
+                item = torch.load(args.features / row["path"], map_location="cpu", weights_only=True)
+                qc_eff = recompute_refined_qc(
+                    result.symbols, durations, record["qc"],
+                    item["wave"].numpy(), item["prosody"][:, 1].numpy(), config, settings,
+                )
+            else:
+                qc_eff = dict(qc_raw_clean)
             entry = {"id": row["id"], "split": split, "speaker": row["speaker"], "text": row["text"], "text_hash": row["text_hash"],
                      "path": row["path"], "frames": row["frames"], "symbols": " ".join(result.symbols), "tokens": list(result.ids),
                      "stress": list(result.stress), "durations": durations, "unknown": list(result.unknown), "qc": qc_eff,
                      "provenance": {**row.get("provenance", {}), "dataset_revision": args.dataset_revision},
                      "acoustic": config.acoustic_fingerprint, "frontend": frontend_fingerprint(),
                      "frontend_rules": frontend_rules_fingerprint(), "annotation": fingerprint}
+            if args.stage != "ctc":
+                entry["qc_raw"] = qc_raw_clean
+            if record.get("reused_from"):
+                entry["provenance"]["reused_from"] = record["reused_from"]
             if "g2p_symbols" in record:
                 entry["g2p_symbols"] = " ".join(record["g2p_symbols"])
             if sum(durations) != row["frames"] or len(durations) != len(result.ids):
@@ -578,6 +783,7 @@ def main():
                 else:
                     pause_tokens[symbol] += 1
                     pause_nonzero[symbol] += frames > 0
+        verify_completion_invariants(split, rows[split], accepted, rejected, excluded_texts, limits)
         for name, payload in ((split + ".jsonl", accepted), (split + ".rejected.jsonl", rejected)):
             temporary = args.output / (name + ".tmp")
             temporary.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in payload), encoding="utf-8")
@@ -596,7 +802,11 @@ def main():
             "qc_quantiles": {key: quantiles([raw[split][r["id"]]["qc"].get(key) for r in rows[split] if raw[split][r["id"]]["ok"]])
                              for key in ("token_probability_mean", "weak_phone_fraction", "max_phone_frames", "one_frame_phone_fraction",
                                          "phones_per_second", "vowel_voiced", "voiceless_voiced", "pause_voiced", "leading_frames",
-                                         "trailing_frames", "pause_level_db")},
+                                         "trailing_frames", "pause_level_db", "max_pause_onset_gap_frames")},
+            "qc_quantiles_accepted": {key: quantiles([r["qc"].get(key) for r in accepted])
+                                      for key in ("token_probability_mean", "weak_phone_fraction", "max_phone_frames", "one_frame_phone_fraction",
+                                                  "phones_per_second", "vowel_voiced", "voiceless_voiced", "pause_voiced", "leading_frames",
+                                                  "trailing_frames", "pause_level_db", "max_pause_onset_gap_frames")},
         }
     summary["phone_duration_frames"] = {
         voice: {symbol: {"count": len(values), "mean": round(float(np.mean(values)), 2), "median": float(np.median(values)),

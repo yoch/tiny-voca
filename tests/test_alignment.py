@@ -1063,6 +1063,223 @@ class AlignmentTests(unittest.TestCase):
         res_sp = detect_unexplained_divergences(syms_p, lp_sp, rec, durations=[0, 12, 13, 40, 15, 20, 0])
         self.assertIn("speech_in_pause", res_sp["reject_reasons"])
 
+    def test_v12_lattice3_compound_six_dix_3x3_proper_names_sites_and_refine_isolation(self):
+        from tiny_voca.align import align_utterance
+        from tiny_voca.align_lattice import resolve_pronunciation_lattice
+        from tiny_voca.annotate import gate, recompute_refined_qc
+        from tiny_voca.refine import refine
+        from tiny_voca.text import PHONES, VOWEL_SET
+
+        class FullRec:
+            blank = 0
+            vocabulary = {s: i for i, s in enumerate(("<pad>", *PHONES))}
+            def label(self, s): return self.vocabulary[s]
+            def __init__(self, lp): self._lp = lp
+            def log_probs(self, wave, sample_rate): return self._lp
+
+        def make_lp_full(seq, split_idx=None, split_logits=None):
+            T = 3 * len(seq) + 4
+            lp = np.full((T, len(FullRec.vocabulary)), -10.0, dtype=np.float32)
+            lp[:, 0] = -0.05
+            for j, p in enumerate(seq):
+                t = 3 * j + 2
+                lp[t, :] = -10.0
+                if split_idx is not None and j == split_idx and split_logits:
+                    for sym_k, val_k in split_logits.items():
+                        lp[t, FullRec.vocabulary[sym_k]] = val_k
+                else:
+                    lp[t, FullRec.vocabulary[p]] = -0.05
+            lp -= np.log(np.exp(lp).sum(axis=1, keepdims=True))
+            return lp
+
+        cfg = Config()
+        settings = AlignmentSettings(bidirectional_liaisons=True, detect_divergences=True)
+        limits = dict(
+            max_weak_phone_fraction=0.25, min_token_probability=0.5, max_phone_frames=70,
+            min_vowel_voiced=0.5, min_phones_per_second=4.0, max_phones_per_second=30.0,
+            max_pause_onset_gap_frames=12, reject_overlong_silent=True, require_divergences_checked=True,
+        )
+
+        def run_case(text, words, ev_seq, stress_override=None, lp_override=None):
+            syms = ("<bos>", *(" <sp> ".join(words).split()), "<eos>")
+            stress = stress_override if stress_override is not None else tuple(
+                1 if s in VOWEL_SET else 0 for s in syms
+            )
+            ph = Phonemized(syms, tuple(SYMBOL_TO_ID[s] for s in syms), stress, ())
+            lp = lp_override if lp_override is not None else make_lp_full(ev_seq)
+            rec = FullRec(lp)
+            n = round(len(lp) * 0.02 * cfg.sample_rate / cfg.hop)
+            durs, qc, upd, _ = align_utterance(
+                rec, ph, np.full(n * cfg.hop, 0.03), np.ones(n), cfg, settings,
+                norm_text=text, raw_text=text, return_phonemized=True,
+            )
+            reasons = gate({"unknown": [], "tokens": upd.ids, "stress": upd.stress, "qc": qc}, limits)
+            return upd, qc, reasons, durs
+
+        # 1. Two full 3x3 matrices (G2P Ø/s/z x evidence Ø/s/z) for vingt-six ans & quatre-vingt-dix euros!
+        for text, stem, suffix in (
+            ("vingt-six ans", "v ɛ t s i", "ɑ̃"),
+            ("quatre-vingt-dix euros", "k a t ʁ ə v ɛ̃ d i", "ø ʁ o"),
+        ):
+            for ev in ("", "s", "z"):
+                ev_seq = " ".join(p for p in (stem, ev, suffix) if p).split()
+                for g2p_c in ("", "s", "z"):
+                    w0 = f"{stem} {g2p_c}".strip()
+                    upd, qc, reasons, _ = run_case(text, [w0, suffix], ev_seq)
+                    self.assertTrue(qc.get("divergences_checked"))
+                    self.assertTrue(qc.get("lattice_sites"))
+                    if ev == "z":
+                        self.assertEqual(reasons, [], msg=f"{text} g2p={g2p_c!r} ev={ev!r}")
+                        self.assertEqual(upd.symbols, ("<bos>", *stem.split(), "z", "<sp>", *suffix.split(), "<eos>"))
+                        # Verify vowel stress preserved and inserted/kept 'z' has stress=0
+                        for sym_u, st_u in zip(upd.symbols, upd.stress):
+                            if sym_u not in VOWEL_SET:
+                                self.assertEqual(st_u, 0)
+                    else:
+                        self.assertIn("lattice:missing_obligatory_liaison", reasons,
+                                      msg=f"{text} g2p={g2p_c!r} ev={ev!r} got {reasons}")
+
+        # 2. Ambiguous /s/ vs /z/ near tau_voicing = 2.0 nats (~1.2 nats -> liaison_ambiguous; ~2.8 nats -> decided)
+        stem = "v ɛ t s i"
+        for g2p_c in ("", "s", "z"):
+            w0 = f"{stem} {g2p_c}".strip()
+            lp_amb = make_lp_full(["v", "ɛ", "t", "s", "i", "z", "ɑ̃"], split_idx=5, split_logits={"z": -0.3, "s": -1.5})
+            _, _, r_amb, _ = run_case("vingt-six ans", [w0, "ɑ̃"], [], lp_override=lp_amb)
+            self.assertIn("lattice:liaison_ambiguous", r_amb, msg=f"ambiguous g2p={g2p_c!r}")
+            lp_z = make_lp_full(["v", "ɛ", "t", "s", "i", "z", "ɑ̃"], split_idx=5, split_logits={"z": -0.1, "s": -2.9})
+            upd_z, _, r_z, _ = run_case("vingt-six ans", [w0, "ɑ̃"], [], lp_override=lp_z)
+            self.assertEqual(r_z, [], msg=f"borderline z g2p={g2p_c!r}")
+            self.assertIn("z", upd_z.symbols)
+            lp_s = make_lp_full(["v", "ɛ", "t", "s", "i", "s", "ɑ̃"], split_idx=5, split_logits={"s": -0.1, "z": -2.9})
+            _, _, r_s, _ = run_case("vingt-six ans", [w0, "ɑ̃"], [], lp_override=lp_s)
+            self.assertIn("lattice:missing_obligatory_liaison", r_s, msg=f"borderline s g2p={g2p_c!r}")
+
+        # 3. Context exceptions: dates, prepositions, pronominals, acronyms, h-aspiré, pre-consonant, obligatory -us
+        # Date "le vingt-six avril" accepts spoken /s/ AND spoken /z/
+        upd_da_s, _, r_da_s, _ = run_case("le vingt-six avril", ["l ə", "v ɛ t s i s", "a v ʁ i l"],
+                                          "l ə v ɛ t s i s a v ʁ i l".split())
+        self.assertEqual(r_da_s, [])
+        self.assertEqual(upd_da_s.symbols[4:10], ("v", "ɛ", "t", "s", "i", "s"))
+        upd_da_z, _, r_da_z, _ = run_case("le vingt-six avril", ["l ə", "v ɛ t s i s", "a v ʁ i l"],
+                                          "l ə v ɛ t s i z a v ʁ i l".split())
+        self.assertEqual(r_da_z, [])
+        self.assertEqual(upd_da_z.symbols[4:10], ("v", "ɛ", "t", "s", "i", "z"))
+        # Standalone numeral before preposition ("vingt-six à", "quatre-vingt-dix en") accepts spoken /s/!
+        _, _, r_prep_s, _ = run_case("vingt-six à", ["v ɛ t s i s", "a"], "v ɛ t s i s a".split())
+        self.assertEqual(r_prep_s, [])
+        _, _, r_prep_en, _ = run_case("quatre-vingt-dix en", ["k a t ʁ ə v ɛ̃ d i s", "ɑ̃"],
+                                      "k a t ʁ ə v ɛ̃ d i s ɑ̃".split())
+        self.assertEqual(r_prep_en, [])
+        # Pre-consonant numeral untouched
+        upd_pc, _, r_pc, _ = run_case("vingt-six livres", ["v ɛ t s i", "l i v ʁ"], "v ɛ t s i l i v ʁ".split())
+        self.assertEqual(r_pc, [])
+        self.assertEqual(upd_pc.symbols[1:6], ("v", "ɛ", "t", "s", "i"))
+        # Preserved positive/negative controls: nous avons, vous avez, sous un, chacun de nous, un SMS, les héros
+        for text, words, ev_ok, ev_bad in (
+            ("nous avons", ["n u", "a v ɔ̃"], "n u z a v ɔ̃", "n u a v ɔ̃"),
+            ("vous avez", ["v u", "a v e"], "v u z a v e", "v u a v e"),
+            ("sous un", ["s u", "œ̃"], "s u z œ̃", "s u œ̃"),
+        ):
+            _, _, rok, _ = run_case(text, words, ev_ok.split())
+            self.assertEqual(rok, [])
+            _, _, rbad, _ = run_case(text, words, ev_bad.split())
+            self.assertIn("lattice:missing_obligatory_liaison", rbad)
+        _, _, r_cdn, _ = run_case("chacun de nous a", ["ʃ a k œ̃", "d ə", "n u", "a"], "ʃ a k œ̃ d ə n u a".split())
+        self.assertEqual(r_cdn, [])
+        _, _, r_sms, _ = run_case("un SMS", ["œ̃", "ɛ s ɛ m ɛ s"], "œ̃ ɛ s ɛ m ɛ s".split())
+        self.assertEqual(r_sms, [])
+        _, _, r_her, _ = run_case("les héros", ["l e z", "e ʁ o"], "l e z e ʁ o".split())
+        self.assertIn("lattice:forbidden_liaison_spoken", r_her)
+
+        # 4. Proper names at sentence start, ALL-CAPS, lowercase, mid-sentence + Goddard /d/ vs "Les amis" / "Mais il"
+        for text in ("Eidos arrive", "EIDOS arrive", "eidos arrive"):
+            upd_e, qc_e, r_e, _ = run_case(text, ["ɛ d o", "a ʁ i v"], "ɛ d o s a ʁ i v".split())
+            self.assertNotIn("z", upd_e.symbols, msg=text)
+            self.assertIn("lattice:lexical_coda_voicing_mismatch", r_e, msg=text)
+            self.assertTrue(qc_e.get("lattice_sites"))
+            self.assertLess(qc_e["lattice_sites"][0]["voicing_margin"], -2.0)
+        upd_mid, _, r_mid, _ = run_case("avec Eidos arrive", ["a v ɛ k", "ɛ d o", "a ʁ i v"],
+                                        "a v ɛ k ɛ d o s a ʁ i v".split())
+        self.assertNotIn("z", upd_mid.symbols)
+        self.assertIn("divergence:unexplained_consonant", r_mid)
+        upd_god, _, r_god, _ = run_case("Goddard est", ["ɡ ɔ d a ʁ", "ɛ"], "ɡ ɔ d a ʁ d ɛ".split())
+        self.assertNotIn("t", upd_god.symbols)
+        self.assertIn("lattice:lexical_coda_voicing_mismatch", r_god)
+        # Preserve sentence-initial French words: "Les amis", "Mais il"
+        upd_la, _, r_la, _ = run_case("Les amis", ["l e z", "a m i"], "l e z a m i".split())
+        self.assertEqual(r_la, [])
+        self.assertIn("z", upd_la.symbols)
+        upd_mi, _, r_mi, _ = run_case("Mais il", ["m ɛ", "i l"], "m ɛ z i l".split())
+        self.assertEqual(r_mi, [])
+        self.assertIn("z", upd_mi.symbols)
+
+        # 5. Multi-site abandonment transparency in qc["lattice_sites"]
+        # Site 0 ("Mais il"): spoken /z/ -> proposed_edit! Site 1 ("les amis"): missing /z/ -> rejected!
+        upd_ab, qc_ab, r_ab, _ = run_case(
+            "Mais il voit les amis",
+            ["m ɛ", "i l", "v w a", "l e z", "a m i"],
+            "m ɛ z i l v w a l e a m i".split(),
+        )
+        self.assertIn("lattice:missing_obligatory_liaison", r_ab)
+        self.assertEqual(upd_ab.symbols[1:3], ("m", "ɛ"))  # abandoned edit not applied!
+        sites_ab = qc_ab["lattice_sites"]
+        self.assertEqual(len(sites_ab), 2)
+        self.assertIsNotNone(sites_ab[0]["proposed_edit"])
+        self.assertIsNone(sites_ab[0]["applied_edit"])
+        self.assertTrue(sites_ab[0]["abandoned_due_to_reject"])
+        self.assertEqual(sites_ab[0]["word_index"], 0)
+        self.assertEqual(sites_ab[1]["word_index"], 3)
+        self.assertEqual(sites_ab[1]["outcome"], "missing_obligatory")
+
+        # 6. recompute_refined_qc updates gap, pause_voiced, vowel_voiced, phones_per_second, and speech_in_pause!
+        syms_r = ("<bos>", "a", ".", "i", "<eos>")
+        d_raw = [0, 20, 35, 20, 0]
+        d_ref = [4, 16, 31, 24, 0]  # BOS shifted +4, pause end shifted -4 (from 55 to 51)
+        wave_r = np.full(75 * cfg.hop, 0.05, dtype=np.float32)
+        voiced_r = np.ones(75, dtype=np.float32)
+        voiced_r[20:51] = 0.0  # silent pause unvoiced; frames 51..54 voiced!
+        qc_raw = {
+            "token_probability_mean": 0.99, "weak_phone_fraction": 0.0,
+            "max_pause_onset_gap_frames": 2, "leading_frames": 0, "trailing_frames": 0,
+            "phones_per_second": 10.0, "vowel_voiced": 0.9, "pause_voiced": 0.0,
+            "divergences_checked": True,
+            "_phone_onsets": [0, 57],  # raw gap = 57 - 55 = 2; refined gap = 57 - 51 = 6!
+            "_ctc_cons_hit_frames": [19, 20],  # inside pause [20..51] -> speech_in_pause!
+        }
+        qc_eff = recompute_refined_qc(syms_r, d_ref, qc_raw, wave_r, voiced_r, cfg, settings)
+        self.assertEqual(qc_eff["leading_frames"], 4)
+        self.assertEqual(qc_eff["max_pause_onset_gap_frames"], 6)
+        self.assertEqual(qc_raw["max_pause_onset_gap_frames"], 2)  # raw QC untouched!
+        self.assertIn("speech_in_pause", qc_eff.get("divergence_reject_reasons", []))
+        self.assertNotIn("_phone_onsets", qc_eff)
+        self.assertNotIn("_ctc_cons_hit_frames", qc_eff)
+
+        # 7. refine() eval_only=True strictly isolates validation/test from training train boundaries!
+        def make_items(eval_mel_scale):
+            rng = np.random.default_rng(7)
+            items = []
+            for idx in range(12):
+                m = torch.from_numpy(rng.normal(size=(80, cfg.n_mels)).astype(np.float32))
+                items.append({
+                    "symbols": ("<bos>", "a", "s", "i", "<eos>"),
+                    "durations": [5, 25, 20, 25, 5],
+                    "mel": m, "speaker": 0, "group": f"{idx:08x}", "eval_only": False,
+                })
+            for idx in range(2):
+                m = torch.full((80, cfg.n_mels), float(eval_mel_scale), dtype=torch.float32)
+                items.append({
+                    "symbols": ("<bos>", "a", "s", "i", "<eos>"),
+                    "durations": [5, 25, 20, 25, 5],
+                    "mel": m, "speaker": 0, "group": f"eeee{idx:04x}", "eval_only": True,
+                })
+            return items
+
+        res_a = refine(make_items(0.0), cfg, device="cpu", iterations=1, band=2, steps=15, batch=8, window=32, log=lambda *_: None)[0]
+        res_b = refine(make_items(99.0), cfg, device="cpu", iterations=1, band=2, steps=15, batch=8, window=32, log=lambda *_: None)[0]
+        # Train refined durations (indices 0..11) MUST be 100% identical regardless of eval_only mel corruption!
+        self.assertEqual(res_a[:12], res_b[:12])
+        self.assertEqual(len(res_a), 14)
+
     def test_v11_infer_never_imports_align_or_lattice(self):
         import subprocess, sys
         code = (
