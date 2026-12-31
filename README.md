@@ -1,27 +1,37 @@
-# tiny-voca
+# tiny-voca — VocaFR (French fork)
 
-> **This is the `french` branch of a fork (`french-v2`).** It turns tiny-voca
-> into a French 5-voice model (`F1`, `M1`, `GF2`, `NM`, `SW`): an eSpeak NG
-> (`fr`, v1.51) front end with French rules v4 (liaisons, elisions, dates,
-> acronyms and loanwords), a 98-case French golden test suite, an asymmetric
-> Tier 2 backbone with the `pulse_vocos` harmonic vocoder (**2.53M parameters**,
-> `-44%` vs `french-v1`), plus ONNX (FP32 / INT8 5.8 MB) and pure-JS GGUF
-> (`Q8_0` 6.1 MB) exports. Its weights are
-> [ymelka/tiny-voca-french](https://huggingface.co/ymelka/tiny-voca-french),
-> with a live browser [demo](https://huggingface.co/spaces/ymelka/tiny-voca-french)
-> (report: `docs/experiments/V2F-pulse-vocos-5v.md`, config: `configs/v2f_fr5v.json`).
-> This branch reads French only: for the English model, use
-> [n4ze3m/tiny-voca](https://github.com/n4ze3m/tiny-voca).
+> **This fork hosts [VocaFR](https://huggingface.co/ymelka/vocafr) (`v1.0.0`)**:
+> six Apache-2.0 French voices (`claire`, `camille`, `sophie`, `thomas`, `david`, `bruno`)
+> at 24 kHz inside a single **4.92 MB** all-in-one GGUF (`vocafr-standard.gguf`),
+> plus **VocaFR Lite** (**3.14 MB**, 4 voices) running up to **79× real time** locally
+> in the browser or Node.js.
+>
+> - **Zero `eSpeak NG` at runtime**: deterministic French Micro-TN + embedded neural
+>   rhythmic `FrenchG2P` (`0.095%` val PER, `270/272` E01) bundled inside the GGUF.
+> - **Zero runtime dependencies**: pure ES-module JavaScript + optional `16 KB`
+>   Rust `no_std` WebAssembly SIMD128 kernel (`~53× RT` Standard, `~79× RT` Lite;
+>   automatic pure-JS fallback).
+> - **Weights & Model Card**: [ymelka/vocafr](https://huggingface.co/ymelka/vocafr)
+>   · **Live Browser Demo**: [spaces/ymelka/vocafr](https://huggingface.co/spaces/ymelka/vocafr)
+>   · **Legacy 5-voice release**: [ymelka/tiny-voca-french](https://huggingface.co/ymelka/tiny-voca-french) (`french-v2`)
+>   · **Upstream English model**: [n4ze3m/tiny-voca](https://github.com/n4ze3m/tiny-voca)
 >
 > ```bash
-> sudo apt install espeak-ng      # tested with 1.51
-> pip install "tiny-voca @ git+https://github.com/yoch/tiny-voca@french-v2"
-> hf download ymelka/tiny-voca-french --local-dir tiny-voca-french
-> python -m tiny_voca.infer --checkpoint tiny-voca-french/v2f_fr5v_115k.pt \
->   --voice M1 --text "Bonjour ! Ceci est tiny voca, en français." --output bonjour.wav
+> # Browser / Node.js (zero dependencies, no eSpeak)
+> hf download ymelka/vocafr vocafr-standard.gguf --local-dir vocafr
+> hf download ymelka/vocafr --include "js/*" --local-dir vocafr
+> node vocafr/js/say_fr.mjs "Bonjour, la synthèse vocale tourne entièrement en local." \
+>   --file vocafr/vocafr-standard.gguf --voice camille --output bonjour.wav
+>
+> # Python CLI
+> pip install "tiny-voca @ git+https://github.com/yoch/tiny-voca@v1.0.0"
+> hf download ymelka/vocafr --include "pytorch/*" --local-dir vocafr
+> python -m tiny_voca.infer --checkpoint vocafr/pytorch/vocafr-standard.pt \
+>   --g2p vocafr/pytorch/g2p-fr.pt --voice camille \
+>   --text "Bonjour, ravie de vous rencontrer." --output bonjour.wav
 > ```
 >
-> The rest of this page is upstream's README, about the English model.
+> The rest of this page is upstream's original README (English model).
 
 tiny-voca is a small English text-to-speech model. It has two voices, 4.5M
 parameters, and runs on a CPU or in the browser.
