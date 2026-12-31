@@ -326,6 +326,623 @@ class AlignmentTests(unittest.TestCase):
                         np.full(10, -20.0), HOP, RATE, wave=wave_sil20)
         self.assertAlmostEqual(q_sil["tail_rms_20ms"], 0.0, delta=1e-6)
 
+    def test_v11_pause_fixes_stop_before_comma_loud_edge_and_bounded_bridge(self):
+        # Fix 1 (non-vacuous!): 5-frame silence strictly inside keep[1]+1..keep[2] AFTER final stop 't'
+        # before comma ("huit, alors") stays with 't' (comma duration == 0), while the SAME 5-frame
+        # silence after non-stop 'l' IS captured by the comma (comma duration == 5)!
+        # spans: (5,5)->keep=10, (10,10)->keep=20, (24,24)->keep=46, so inter-phone region is 21..45.
+        spans_ls = [(5, 5), (10, 10), (24, 24)]
+        silent = np.zeros(80, dtype=bool)
+        silent[26:31] = True  # 5f silence strictly inside 21..45
+        d_ls = assemble(("<bos>", "i", "t", ",", "a", "<eos>"), spans_ls, 80, silent, HOP, RATE, SETTINGS)
+        self.assertEqual(int(d_ls[3]), 0)
+        d_nonstop = assemble(("<bos>", "i", "l", ",", "a", "<eos>"), spans_ls, 80, silent, HOP, RATE, SETTINGS)
+        self.assertEqual(int(d_nonstop[3]), 5)
+
+        # Fix 2: loud final burst (gap=2 frames at -10 dB) near EOS must NOT be bridged into EOS!
+        syms_eos = ("<bos>", "a", "t", "<eos>")
+        spans_eos = [(5, 5), (15, 15)]
+        sil_eos = np.zeros(80, dtype=bool)
+        sil_eos[45:55] = True   # quiet closure before burst
+        sil_eos[57:80] = True   # trailing silence after 2-frame loud burst at 55..57
+        lvl_eos = np.full(80, -15.0)
+        lvl_eos[45:55] = -60.0
+        lvl_eos[55:57] = -10.0  # LOUD final [t] burst!
+        lvl_eos[57:80] = -60.0
+        d_eos = assemble(syms_eos, spans_eos, 80, sil_eos, HOP, RATE, SETTINGS, level_db=lvl_eos)
+        self.assertEqual(int(d_eos[3]), 23)  # ONLY 57..80, never swallowing the loud burst at 55..57!
+
+        # Fix 2b: 15 quiet non-silent frames (> max_quiet_bridge=8) at clip edge before an 8f silence run
+        # MUST NOT be absorbed into BOS (bounded edge entry)!
+        syms_edge = ("<bos>", "a", "t", "<eos>")
+        spans_edge = [(25, 25), (35, 35)]  # keep[0] ~ 48
+        sil_edge = np.zeros(100, dtype=bool)
+        sil_edge[15:23] = True  # 8f silence preceded by 15 quiet non-silent frames 0..15!
+        lvl_edge = np.full(100, -10.0)
+        lvl_edge[0:15] = -32.0  # quiet (< -28 dB ceiling) but 15 frames > max_quiet_bridge=8
+        lvl_edge[15:23] = -60.0
+        d_edge = assemble(syms_edge, spans_edge, 100, sil_edge, HOP, RATE, SETTINGS, level_db=lvl_edge)
+        self.assertEqual(int(d_edge[0]), 0)
+
+        # Fix 3: two 7f silent runs separated by a 12-frame quiet stretch (> max_quiet_bridge=8) must NOT merge!
+        syms_br = ("<bos>", "a", "<sp>", "e", "<eos>")
+        spans_br = [(5, 5), (50, 50)]
+        sil_br = np.zeros(120, dtype=bool)
+        sil_br[20:27] = True   # 7f valid silent run
+        sil_br[39:46] = True   # 7f silent run 12 frames away
+        lvl_br = np.full(120, -10.0)
+        lvl_br[20:27] = -60.0
+        lvl_br[27:39] = -32.0  # quiet (< -28 dB ceiling) but 12 frames long (> 8 cap)
+        lvl_br[39:46] = -60.0
+        d_br = assemble(syms_br, spans_br, 120, sil_br, HOP, RATE, SETTINGS, level_db=lvl_br)
+        self.assertEqual(int(d_br[2]), 7)  # Picks ONE 7f span instead of merging 26f across 12f gap!
+
+    def test_v11_codex_p1_p2_regression_suite(self):
+        from tiny_voca.align_lattice import (
+            _map_orth_to_pwords, build_pooled_emissions, detect_unexplained_divergences,
+            resolve_pronunciation_lattice, rules_fingerprint,
+        )
+
+        class FullRec:
+            blank = 0
+            vocabulary = {
+                "<pad>": 0, "y": 1, "i": 2, "t": 3, "d": 4, "ɑ̃": 5, "l": 6, "e": 7, "z": 8, "s": 9,
+                "a": 10, "m": 11, "ʁ": 12, "o": 13, "u": 14, "ɔ̃": 15, "n": 16, "p": 17, "ɔ": 18,
+                "ɛ": 19, "v": 20, "k": 21, "td": 22, "tː": 23,
+            }
+            def label(self, s): return self.vocabulary[s]
+
+        rec = FullRec()
+
+        def make_lp(phone_seq, repeats=1):
+            T = len(phone_seq) * (repeats + 2) + 4
+            lp = np.full((T, len(rec.vocabulary)), -10.0, dtype=np.float32)
+            lp[:, 0] = -0.05
+            pos = 2
+            for ph in phone_seq:
+                for _ in range(repeats):
+                    lp[pos, :] = -10.0
+                    lp[pos, rec.label(ph)] = -0.05
+                    pos += 1
+                pos += 2
+            lp -= np.log(np.exp(lp).sum(axis=1, keepdims=True))
+            return lp
+
+        # P1 #1: "huit ans" uses inventory /y/ (zero KeyError!) and inserts spoken /t/.
+        syms_huit = ("<bos>", "y", "i", "<sp>", "ɑ̃", "<eos>")
+        ph_huit = Phonemized(syms_huit, tuple(SYMBOL_TO_ID[s] for s in syms_huit), (0, 0, 1, 0, 2, 0), ())
+        upd_h, info_h = resolve_pronunciation_lattice(ph_huit, "huit ans", make_lp(["y", "i", "t", "ɑ̃"]), rec)
+        self.assertEqual(info_h["reject_reasons"], [])
+        self.assertEqual(upd_h.symbols, ("<bos>", "y", "i", "t", "<sp>", "ɑ̃", "<eos>"))
+
+        # P1 #2a: "les amis" where G2P baseline ITSELF omitted /z/ + audio has NO /z/ -> MUST reject missing_obligatory_liaison!
+        syms_la_no_z = ("<bos>", "l", "e", "<sp>", "a", "m", "i", "<eos>")
+        ph_la_no_z = Phonemized(syms_la_no_z, tuple(SYMBOL_TO_ID[s] for s in syms_la_no_z), (0,) * len(syms_la_no_z), ())
+        _, info_la_no_z = resolve_pronunciation_lattice(
+            ph_la_no_z, "les amis", make_lp(["l", "e", "a", "m", "i"]), rec,
+            isolated_phones_fn=lambda w: {"les": ("l", "e"), "amis": ("a", "m", "i")}.get(w),
+        )
+        self.assertIn("missing_obligatory_liaison", info_la_no_z["reject_reasons"])
+
+        # P1 #2b: "les héros" (h-aspiré disjunctive right word) -> NOT obligatory and NEVER inserts /z/!
+        syms_lh = ("<bos>", "l", "e", "<sp>", "e", "ʁ", "o", "<eos>")
+        ph_lh = Phonemized(syms_lh, tuple(SYMBOL_TO_ID[s] for s in syms_lh), (0,) * len(syms_lh), ())
+        upd_lh, info_lh = resolve_pronunciation_lattice(
+            ph_lh, "les héros", make_lp(["l", "e", "e", "ʁ", "o"]), rec,
+            isolated_phones_fn=lambda w: {"les": ("l", "e"), "héros": ("e", "ʁ", "o")}.get(w),
+        )
+        self.assertEqual(info_lh["reject_reasons"], [])
+        self.assertEqual(upd_lh.symbols, syms_lh)
+
+        # P1 #3: "tous amis" starting from baseline /tu/ + audio /tuz/ -> resolves cleanly to /tuz/ via 2-stage!
+        syms_tu0 = ("<bos>", "t", "u", "<sp>", "a", "m", "i", "<eos>")
+        ph_tu0 = Phonemized(syms_tu0, tuple(SYMBOL_TO_ID[s] for s in syms_tu0), (0, 0, 1, 0, 0, 0, 2, 0), ())
+        upd_tu0, info_tu0 = resolve_pronunciation_lattice(ph_tu0, "tous amis", make_lp(["t", "u", "z", "a", "m", "i"]), rec)
+        self.assertEqual(info_tu0["reject_reasons"], [])
+        self.assertEqual(upd_tu0.symbols, ("<bos>", "t", "u", "z", "<sp>", "a", "m", "i", "<eos>"))
+
+        # Smoke fix: "son ami" (s ɔ̃ n) -> single present variant, zero sɔ̃n-vs-sɔn self-competition!
+        syms_son = ("<bos>", "s", "ɔ̃", "n", "<sp>", "a", "m", "i", "<eos>")
+        ph_son = Phonemized(syms_son, tuple(SYMBOL_TO_ID[s] for s in syms_son), (0,) * len(syms_son), ())
+        upd_son, info_son = resolve_pronunciation_lattice(ph_son, "son ami", make_lp(["s", "ɔ̃", "n", "a", "m", "i"]), rec)
+        self.assertEqual(info_son["reject_reasons"], [])
+        self.assertEqual(upd_son.symbols, syms_son)
+
+        # P1 #4: mixed hyphen/apostrophe splits ("l'ami porte-monnaie arrive" AND Codex's
+        # "l'ami abat-jour arc-en-ciel" where only one compound splits!) -> zero shift!
+        syms_pm = ("<bos>", "l", "<sp>", "a", "m", "i", "<sp>", "p", "ɔ", "ʁ", "t", "m", "ɔ", "n", "ɛ", "<sp>", "a", "ʁ", "i", "v", "<eos>")
+        pws = [(1, 2), (3, 6), (7, 15), (16, 20)]
+        mapped, ok = _map_orth_to_pwords("l'ami porte-monnaie arrive", syms_pm, pws)
+        self.assertTrue(ok)
+        self.assertEqual(mapped, ["l", "ami", "porte-monnaie", "arrive"])
+
+        syms_mix = ("<bos>", "l", "a", "m", "i", "<sp>", "a", "b", "a", "<sp>", "ʒ", "u", "ʁ", "<sp>", "a", "ʁ", "k", "ɑ̃", "s", "j", "ɛ", "l", "<eos>")
+        pws_mix = [(1, 5), (6, 9), (10, 13), (14, 22)]
+        mapped_mix, ok_mix = _map_orth_to_pwords("l'ami abat-jour arc-en-ciel", syms_mix, pws_mix)
+        self.assertTrue(ok_mix)
+        self.assertEqual(mapped_mix, ["l'ami", "abat", "jour", "arc-en-ciel"])
+
+        # P1 (round 2) #1: "six amis" with /sis ami/ (wrong consonant /s/ instead of /z/) -> rejected!
+        # And "six héros" (disjunctive h-aspiré) -> NEVER inserts /z/!
+        syms_six_a = ("<bos>", "s", "i", "<sp>", "a", "m", "i", "<eos>")
+        ph_six_a = Phonemized(syms_six_a, tuple(SYMBOL_TO_ID[s] for s in syms_six_a), (0,) * len(syms_six_a), ())
+        _, info_six_s = resolve_pronunciation_lattice(ph_six_a, "six amis", make_lp(["s", "i", "s", "a", "m", "i"]), rec)
+        self.assertIn("missing_obligatory_liaison", info_six_s["reject_reasons"])
+
+        syms_six_h = ("<bos>", "s", "i", "<sp>", "e", "ʁ", "o", "<eos>")
+        ph_six_h = Phonemized(syms_six_h, tuple(SYMBOL_TO_ID[s] for s in syms_six_h), (0,) * len(syms_six_h), ())
+        upd_six_h, info_six_h = resolve_pronunciation_lattice(ph_six_h, "six héros", make_lp(["s", "i", "z", "e", "ʁ", "o"]), rec)
+        self.assertEqual(upd_six_h.symbols, syms_six_h)  # NEVER inserts /z/ before h-aspiré!
+        res_six_h_div = detect_unexplained_divergences(upd_six_h.symbols, make_lp(["s", "i", "z", "e", "ʁ", "o"]), rec)
+        self.assertIn("unexplained_consonant", res_six_h_div["reject_reasons"])
+
+        # P1 (round 2) #2a: Obligatory liaison posterior check is symmetric regardless of G2P baseline!
+        # Construct emissions where /z/ has margin > 3.5 across multiple frames but mean posterior ~ 0.10 (< 0.25).
+        lp_lowp = np.full((18, len(rec.vocabulary)), -12.0, dtype=np.float64)
+        lp_lowp[:, 0] = -0.02
+        for pos, ph_ch in [(1, "l"), (3, "e"), (11, "a"), (13, "m"), (15, "i")]:
+            lp_lowp[pos, :] = -12.0; lp_lowp[pos, rec.label(ph_ch)] = -0.02
+        # 3 frames of weak /z/ (p ~ 0.10) vs blank (p ~ 0.01) vs noise on 'k' (p ~ 0.89): /z/ beats blank by ~2.3/frame -> margin ~6.9, p_z ~0.10!
+        for pos in (6, 7, 8):
+            lp_lowp[pos, :] = -12.0
+            lp_lowp[pos, rec.label("k")] = np.log(0.89)
+            lp_lowp[pos, rec.label("z")] = np.log(0.10)
+            lp_lowp[pos, 0] = np.log(0.01)
+        lp_lowp -= np.logaddexp.reduce(lp_lowp, axis=1, keepdims=True)
+        syms_la_with_z = ("<bos>", "l", "e", "z", "<sp>", "a", "m", "i", "<eos>")
+        ph_la_with_z = Phonemized(syms_la_with_z, tuple(SYMBOL_TO_ID[s] for s in syms_la_with_z), (0,) * len(syms_la_with_z), ())
+        iso_la = lambda w: {"les": ("l", "e"), "amis": ("a", "m", "i")}.get(w)
+        _, info_low_with = resolve_pronunciation_lattice(ph_la_with_z, "les amis", lp_lowp, rec, isolated_phones_fn=iso_la)
+        _, info_low_without = resolve_pronunciation_lattice(ph_la_no_z, "les amis", lp_lowp, rec, isolated_phones_fn=iso_la)
+        self.assertIn("liaison_ambiguous", info_low_with["reject_reasons"])
+        self.assertIn("liaison_ambiguous", info_low_without["reject_reasons"])
+
+        # P1 (round 2) #2b: "aucun ami" with Parisian merged /okɛ̃/ baseline & no /n/ -> rejected!
+        syms_aucun = ("<bos>", "o", "k", "ɛ̃", "<sp>", "a", "m", "i", "<eos>")
+        ph_aucun = Phonemized(syms_aucun, tuple(SYMBOL_TO_ID[s] for s in syms_aucun), (0,) * len(syms_aucun), ())
+        # Add ɛ̃ to a tiny extended vocab for this check
+        class AucunRec(FullRec):
+            vocabulary = {**FullRec.vocabulary, "ɛ̃": 24, "œ̃": 25, "œ": 26}
+        rec_a = AucunRec()
+        lp_auc = np.full((22, len(rec_a.vocabulary)), -10.0, dtype=np.float32)
+        lp_auc[:, 0] = -0.05
+        for idx_p, ch in enumerate(["o", "k", "ɛ̃", "a", "m", "i"]):
+            lp_auc[idx_p * 3 + 2, :] = -10.0; lp_auc[idx_p * 3 + 2, rec_a.label(ch)] = -0.05
+        lp_auc -= np.log(np.exp(lp_auc).sum(axis=1, keepdims=True))
+        _, info_auc = resolve_pronunciation_lattice(ph_aucun, "aucun ami", lp_auc, rec_a)
+        self.assertIn("missing_obligatory_liaison", info_auc["reject_reasons"])
+
+        # P1 #5 + P1 (round 2) #3 + P2 (non-vacuous d=4 test!):
+        # Leading /t a/, trailing /a t/, distinct repeat /t blank t a/ vs /t a/, AND a 4-frame /t/
+        # where each frame only gains ~1.74 nats over blank (so d=1/2/3 ALL fail < 6.5, only d>=4 catches!).
+        syms_1 = ("<bos>", "a", "<eos>")
+        res_lead = detect_unexplained_divergences(syms_1, make_lp(["t", "a"]), rec)
+        self.assertIn("unexplained_consonant", res_lead["reject_reasons"])
+        self.assertEqual(res_lead["insertions"][0]["gap"], 0)
+
+        res_trail = detect_unexplained_divergences(syms_1, make_lp(["a", "t"]), rec)
+        self.assertIn("unexplained_consonant", res_trail["reject_reasons"])
+        self.assertEqual(res_trail["insertions"][0]["gap"], 1)
+
+        syms_ta = ("<bos>", "t", "a", "<eos>")
+        res_rep = detect_unexplained_divergences(syms_ta, make_lp(["t", "t", "a"]), rec)
+        self.assertIn("unexplained_consonant", res_rep["reject_reasons"])
+
+        syms_aa = ("<bos>", "a", "a", "<eos>")
+        lp_4t = np.full((20, len(rec.vocabulary)), -12.0, dtype=np.float64)
+        lp_4t[:, 0] = -0.02
+        lp_4t[2, :] = -12.0; lp_4t[2, rec.label("a")] = -0.02
+        for pos in (7, 8, 9, 10):
+            lp_4t[pos, :] = -12.0
+            lp_4t[pos, rec.label("t")] = np.log(0.85)  # +1.735 nats/frame vs blank!
+            lp_4t[pos, 0] = np.log(0.15)              # 1f=1.74, 2f=3.47, 3f=5.20 (<6.5), 4f=6.94 (>=6.5)!
+        lp_4t[15, :] = -12.0; lp_4t[15, rec.label("a")] = -0.02
+        lp_4t -= np.logaddexp.reduce(lp_4t, axis=1, keepdims=True)
+        res_4t = detect_unexplained_divergences(syms_aa, lp_4t, rec)
+        self.assertIn("unexplained_consonant", res_4t["reject_reasons"])
+        self.assertGreaterEqual(res_4t["insertions"][0]["gain"], 6.5)
+        self.assertLess(res_4t["insertions"][0]["gain"], 7.2)
+
+        # P2: Pooling all -inf row produces -inf (no NaN), excludes multi-base 'td', includes 'tː', rejects NaN/+inf!
+        lp_inf = np.full((4, len(rec.vocabulary)), -np.inf, dtype=np.float64)
+        lp_inf[:, 0] = 0.0
+        lp_inf[1, rec.label("td")] = -0.1  # multi-base token must NOT leak into T class!
+        lp_inf[2, rec.label("tː")] = -0.2  # single-base diacritic variant MUST pool into T class!
+        lp_p, cls_p = build_pooled_emissions(lp_inf, rec)
+        self.assertFalse(np.isnan(lp_p).any())
+        self.assertEqual(cls_p["T"][0], -np.inf)
+        self.assertEqual(cls_p["T"][1], -np.inf)
+        self.assertAlmostEqual(float(cls_p["T"][2]), -0.2, places=6)
+        lp_nan = lp_inf.copy(); lp_nan[0, 0] = np.nan
+        with self.assertRaises(ValueError):
+            build_pooled_emissions(lp_nan, rec)
+
+        # P2: speech_in_pause rejects 2 CONSECUTIVE hits at 12.5 ms centers, passes 2 SCATTERED hits!
+        syms_sp = ("<bos>", "a", "<sp>", "a", "<eos>")
+        lp_scat = np.full((50, len(rec.vocabulary)), -10.0, dtype=np.float32)
+        lp_scat[:, 0] = -0.05
+        lp_scat[4, :] = -10.0; lp_scat[4, rec.label("a")] = -0.05
+        # Pause occupies acoustic frames 20..60 (~213..640 ms -> CTC centers 11..30)
+        lp_scat[15, :] = -10.0; lp_scat[15, rec.label("t")] = -0.05
+        lp_scat[20, :] = -10.0; lp_scat[20, rec.label("t")] = -0.05  # scattered (gap of 4 frames)
+        lp_scat[42, :] = -10.0; lp_scat[42, rec.label("a")] = -0.05
+        lp_scat -= np.log(np.exp(lp_scat).sum(axis=1, keepdims=True))
+        res_scat = detect_unexplained_divergences(syms_sp, lp_scat, rec, durations=[0, 20, 40, 20, 0])
+        self.assertNotIn("speech_in_pause", res_scat["reject_reasons"])
+
+        lp_consec = lp_scat.copy()
+        lp_consec[16, :] = -10.0; lp_consec[16, rec.label("t")] = -0.05  # consecutive at 15, 16!
+        lp_consec -= np.log(np.exp(lp_consec).sum(axis=1, keepdims=True))
+        res_consec = detect_unexplained_divergences(syms_sp, lp_consec, rec, durations=[0, 20, 40, 20, 0])
+        self.assertIn("speech_in_pause", res_consec["reject_reasons"])
+
+        # P2: rules_fingerprint changes when any rule, word list, onset table, or threshold changes!
+        from unittest import mock
+        import tiny_voca.align_lattice as al_mod
+        fp = rules_fingerprint()
+        self.assertEqual(len(fp), 16)
+        self.assertEqual(fp, rules_fingerprint())
+        with mock.patch.object(al_mod, "DEFAULT_TAU_ABSENT", 1.5):
+            self.assertNotEqual(rules_fingerprint(), fp)
+        with mock.patch.object(al_mod, "DEFAULT_TAU_INSERT_HIGH", 7.0):
+            self.assertNotEqual(rules_fingerprint(), fp)
+        with mock.patch.object(al_mod, "NEVER_LIAISON_WORDS", frozenset({"et", "ou"})):
+            self.assertNotEqual(rules_fingerprint(), fp)
+        with mock.patch.object(al_mod, "_SPELLED_LETTER_ONSET", {**al_mod._SPELLED_LETTER_ONSET, "r": frozenset(("ʁ",))}):
+            self.assertNotEqual(rules_fingerprint(), fp)
+
+        # Round-3 Codex + Claude Opus P1 regressions!
+        # 1. Date preservation: "le six avril" with /sis/ is standard French (NOT missing obligatory /z/)!
+        syms_6avr = ("<bos>", "l", "ə", "<sp>", "s", "i", "s", "<sp>", "a", "v", "ʁ", "i", "l", "<eos>")
+        ph_6avr = Phonemized(syms_6avr, tuple(SYMBOL_TO_ID[s] for s in syms_6avr), (0,) * len(syms_6avr), ())
+        class R3Rec(AucunRec):
+            vocabulary = {**AucunRec.vocabulary, "ə": 27, "ɔ̃": 15, "w": 28, "ɑ̃": 5}
+        rec3 = R3Rec()
+
+        def make_lp3(seq):
+            T = len(seq) * 3 + 4
+            lp = np.full((T, len(rec3.vocabulary)), -10.0, dtype=np.float32)
+            lp[:, 0] = -0.05
+            for idx_p, ch in enumerate(seq):
+                lp[idx_p * 3 + 2, :] = -10.0; lp[idx_p * 3 + 2, rec3.label(ch)] = -0.05
+            lp -= np.log(np.exp(lp).sum(axis=1, keepdims=True))
+            return lp
+
+        upd_6a, info_6a = resolve_pronunciation_lattice(ph_6avr, "le six avril", make_lp3(["l", "ə", "s", "i", "s", "a", "v", "ʁ", "i", "l"]), rec3)
+        self.assertEqual(info_6a["reject_reasons"], [])
+        self.assertEqual(upd_6a.symbols, syms_6avr)
+
+        # 2. "les hommes" without /z/ when G2P omits it -> STILL rejected as missing_obligatory_liaison (NOT h-aspiré)!
+        syms_lhom = ("<bos>", "l", "e", "<sp>", "ɔ", "m", "<eos>")
+        ph_lhom = Phonemized(syms_lhom, tuple(SYMBOL_TO_ID[s] for s in syms_lhom), (0,) * len(syms_lhom), ())
+        _, info_lhom = resolve_pronunciation_lattice(ph_lhom, "les hommes", make_lp3(["l", "e", "ɔ", "m"]), rec3)
+        self.assertIn("missing_obligatory_liaison", info_lhom["reject_reasons"])
+
+        # 3. "six héros" with baseline AND audio /siz eʁo/ -> REJECTED as forbidden_liaison_spoken!
+        syms_6h_z = ("<bos>", "s", "i", "z", "<sp>", "e", "ʁ", "o", "<eos>")
+        ph_6h_z = Phonemized(syms_6h_z, tuple(SYMBOL_TO_ID[s] for s in syms_6h_z), (0,) * len(syms_6h_z), ())
+        _, info_6h_z = resolve_pronunciation_lattice(ph_6h_z, "six héros", make_lp3(["s", "i", "z", "e", "ʁ", "o"]), rec3)
+        self.assertIn("forbidden_liaison_spoken", info_6h_z["reject_reasons"])
+
+        # 4. "aucun ami" with unmatched oral /okœ/ baseline and audio without /n/ -> STILL rejected!
+        syms_auc_oral = ("<bos>", "o", "k", "œ", "<sp>", "a", "m", "i", "<eos>")
+        ph_auc_oral = Phonemized(syms_auc_oral, tuple(SYMBOL_TO_ID[s] for s in syms_auc_oral), (0,) * len(syms_auc_oral), ())
+        _, info_auc_oral = resolve_pronunciation_lattice(ph_auc_oral, "aucun ami", make_lp3(["o", "k", "œ", "a", "m", "i"]), rec3)
+        self.assertIn("missing_obligatory_liaison", info_auc_oral["reject_reasons"])
+
+        # 5. "Le RER arrive" (ALL-CAPS spelled acronym containing vowel E) -> maps cleanly!
+        syms_rer = ("<bos>", "l", "ə", "<sp>", "ɛ", "ʁ", "ə", "ɛ", "ʁ", "<sp>", "a", "ʁ", "i", "v", "<eos>")
+        mapped_rer, ok_rer = _map_orth_to_pwords("Le RER arrive", syms_rer, [(1, 3), (4, 9), (10, 14)])
+        self.assertTrue(ok_rer)
+        self.assertEqual(mapped_rer, ["le", "rer", "arrive"])
+
+        # 6. Claude P1 #1a: "les amis" with G2P /z/ AND isolated_phones_fn returning None -> STILL catches missing /z/!
+        _, info_la_iso_none = resolve_pronunciation_lattice(
+            ph_la_with_z, "les amis", make_lp3(["l", "e", "a", "m", "i"]), rec3,
+            isolated_phones_fn=lambda w: None,
+        )
+        self.assertIn("missing_obligatory_liaison", info_la_iso_none["reject_reasons"])
+
+        # 7. Claude P1 #1b: elided "qu'ils ont" with G2P /kilz/ and audio /kil ɔ̃/ (no /z/) -> STILL catches missing /z/!
+        syms_quils = ("<bos>", "k", "i", "l", "z", "<sp>", "ɔ̃", "<eos>")
+        ph_quils = Phonemized(syms_quils, tuple(SYMBOL_TO_ID[s] for s in syms_quils), (0,) * len(syms_quils), ())
+        _, info_quils = resolve_pronunciation_lattice(
+            ph_quils, "qu'ils ont", make_lp3(["k", "i", "l", "ɔ̃"]), rec3,
+            isolated_phones_fn=lambda w: {"ils": ("i", "l"), "ont": ("ɔ̃",)}.get(w),
+        )
+        self.assertIn("missing_obligatory_liaison", info_quils["reject_reasons"])
+
+        # 8. Claude P1 #2: "plus ou moins" with G2P /plyz/ against audio [plys] AND reverse (/plys/ against [plyz])!
+        syms_pom_z = ("<bos>", "p", "l", "y", "z", "<sp>", "u", "<sp>", "m", "w", "ɛ̃", "<eos>")
+        ph_pom_z = Phonemized(syms_pom_z, tuple(SYMBOL_TO_ID[s] for s in syms_pom_z), (0,) * len(syms_pom_z), ())
+        upd_pom_s, info_pom_s = resolve_pronunciation_lattice(
+            ph_pom_z, "plus ou moins", make_lp3(["p", "l", "y", "s", "u", "m", "w", "ɛ̃"]), rec3,
+        )
+        self.assertEqual(info_pom_s["reject_reasons"], [])
+        self.assertEqual(upd_pom_s.symbols, ("<bos>", "p", "l", "y", "s", "<sp>", "u", "<sp>", "m", "w", "ɛ̃", "<eos>"))
+
+        syms_pom_s = ("<bos>", "p", "l", "y", "s", "<sp>", "u", "<sp>", "m", "w", "ɛ̃", "<eos>")
+        ph_pom_s = Phonemized(syms_pom_s, tuple(SYMBOL_TO_ID[s] for s in syms_pom_s), (0,) * len(syms_pom_s), ())
+        upd_pom_z, info_pom_z = resolve_pronunciation_lattice(
+            ph_pom_s, "plus ou moins", make_lp3(["p", "l", "y", "z", "u", "m", "w", "ɛ̃"]), rec3,
+        )
+        self.assertEqual(info_pom_z["reject_reasons"], [])
+        self.assertEqual(upd_pom_z.symbols, ("<bos>", "p", "l", "y", "z", "<sp>", "u", "<sp>", "m", "w", "ɛ̃", "<eos>"))
+
+        # Round-4 Codex P1 + Claude Opus P1 regressions!
+        # 9. Codex Round-4 P1: "les héros" with G2P+audio /lez eʁo/ AND iso=None -> REJECTED forbidden_liaison_spoken!
+        syms_lh_z = ("<bos>", "l", "e", "z", "<sp>", "e", "ʁ", "o", "<eos>")
+        ph_lh_z = Phonemized(syms_lh_z, tuple(SYMBOL_TO_ID[s] for s in syms_lh_z), (0,) * len(syms_lh_z), ())
+        _, info_lh_z = resolve_pronunciation_lattice(
+            ph_lh_z, "les héros", make_lp3(["l", "e", "z", "e", "ʁ", "o"]), rec3,
+            isolated_phones_fn=lambda w: None,
+        )
+        self.assertIn("forbidden_liaison_spoken", info_lh_z["reject_reasons"])
+
+        # 10. Claude Round-4 P1: h-aspiré/hyphen/plural/y+V ("son hobby", "un haut-lieu", "des hurlements", "les Yankees")
+        # MUST be accepted without liaison (zero false missing_obligatory_liaison!), while "les yeux" & "les hommes" stay obligatory!
+        class R4Rec(R3Rec):
+            vocabulary = {**R3Rec.vocabulary, "b": 29, "j": 30, "ø": 31}
+        rec4 = R4Rec()
+
+        def make_lp4(seq):
+            T = len(seq) * 3 + 4
+            lp = np.full((T, len(rec4.vocabulary)), -10.0, dtype=np.float32)
+            lp[:, 0] = -0.05
+            for idx_p, ch in enumerate(seq):
+                lp[idx_p * 3 + 2, :] = -10.0; lp[idx_p * 3 + 2, rec4.label(ch)] = -0.05
+            lp -= np.log(np.exp(lp).sum(axis=1, keepdims=True))
+            return lp
+
+        for text_ok, syms_ok in [
+            ("son hobby", ("<bos>", "s", "ɔ̃", "<sp>", "ɔ", "b", "i", "<eos>")),
+            ("un haut-lieu", ("<bos>", "œ̃", "<sp>", "o", "l", "j", "ø", "<eos>")),
+            ("des hurlements", ("<bos>", "d", "e", "<sp>", "y", "ʁ", "l", "ə", "m", "ɑ̃", "<eos>")),
+            ("les Yankees", ("<bos>", "l", "e", "<sp>", "j", "ɑ̃", "k", "i", "<eos>")),
+        ]:
+            ph_ok = Phonemized(syms_ok, tuple(SYMBOL_TO_ID[s] for s in syms_ok), (0,) * len(syms_ok), ())
+            phones_ok = [s for s in syms_ok if s in rec4.vocabulary]
+            upd_ok, info_ok = resolve_pronunciation_lattice(ph_ok, text_ok, make_lp4(phones_ok), rec4)
+            self.assertEqual(info_ok["reject_reasons"], [], msg=f"False reject on {text_ok}: {info_ok}")
+            self.assertEqual(upd_ok.symbols, syms_ok)
+
+        # Positive edge-silence first-run capture (even when a longer silence sits further inside!)
+        syms_fr = ("<bos>", "a", "t", "<eos>")
+        spans_fr = [(30, 30), (45, 45)]  # keep[0] ~ 58
+        sil_fr = np.zeros(110, dtype=bool)
+        sil_fr[3:11] = True    # 8f silence starting at frame 3 (<= max_quiet_bridge=8)
+        sil_fr[25:45] = True   # longer 20f silence further inside (must NOT hide the first-run edge silence!)
+        lvl_fr = np.full(110, -10.0)
+        lvl_fr[0:3] = -32.0    # 3f quiet breath at edge (< -28 dB ceiling)
+        lvl_fr[3:11] = -60.0
+        lvl_fr[25:45] = -60.0
+        d_fr = assemble(syms_fr, spans_fr, 110, sil_fr, HOP, RATE, SETTINGS, level_db=lvl_fr)
+        self.assertEqual(int(d_fr[0]), 11)
+
+    def test_v11_legacy_pruner_restores_nasal_vowel_on_denasalized_n(self):
+        class NRec:
+            blank = 0
+            vocab = {"m": 1, "w": 2, "a": 3, "j": 4, "ɛ": 5, "ɛ̃": 6, "n": 7, "o": 8}
+            def label(self, s): return self.vocab[s]
+        # G2P emitted denasalized "mwajɛn" before vowel "o", audio actually said nasal "mwajɛ̃ o" (NO /n/!).
+        syms = ("<bos>", "m", "w", "a", "j", "ɛ", "n", "<sp>", "o", "<eos>")
+        ph = Phonemized(syms, tuple(SYMBOL_TO_ID[s] for s in syms), (0, 0, 0, 0, 0, 1, 0, 0, 1, 0), ())
+        seq = [1, 2, 3, 4, 6, 8]  # m w a j ɛ̃ o
+        lp = np.full((len(seq) * 3, 9), -10.0, dtype=np.float32)
+        for i, lbl in enumerate(seq):
+            lp[i * 3, lbl] = -0.05; lp[i * 3 + 1, 0] = -0.05; lp[i * 3 + 2, 0] = -0.05
+        lp -= np.log(np.exp(lp).sum(axis=1, keepdims=True))
+        updated, dropped = prune_unpronounced_optional_liaisons(
+            ph, "moyen âge", lp, NRec(), lambda w: ("m", "w", "a", "j", "ɛ̃") if w == "moyen" else ("o",),
+        )
+        self.assertEqual(len(dropped), 1)
+        # MUST restore nasal ɛ̃ (NOT leave corrupted oral ɛ)!
+        self.assertEqual(updated.symbols, ("<bos>", "m", "w", "a", "j", "ɛ̃", "<sp>", "o", "<eos>"))
+
+    def test_v11_lattice_viterbi_matches_exhaustive_search_on_dag(self):
+        from tiny_voca.align_lattice import Slot, Variant, lattice_viterbi
+        from tiny_voca.align import ctc_alignment_score
+
+        class TinyRec:
+            blank = 0
+            vocabulary = {"<pad>": 0, "a": 1, "b": 2, "t": 3, "z": 4}
+            def label(self, s): return self.vocabulary[s]
+
+        rec = TinyRec()
+        rng = np.random.default_rng(19)
+        lp = np.log(rng.dirichlet(np.ones(5), size=11)).astype(np.float64)
+        slots = [
+            Slot(0, "w0", 0, 1, (Variant(("a",), (0,), "g2p"), Variant(("a", "t"), (0, 0), "liaison_present", "t"))),
+            Slot(1, "w1", 1, 2, (Variant(("t",), (0,), "g2p"), Variant(("b",), (0,), "coda"))),
+            Slot(2, "w2", 2, 3, (Variant(("a",), (0,), "g2p"), Variant(("a", "z"), (0, 0), "liaison_present", "z"))),
+        ]
+        # Exhaustive check across all 2*2*2 = 8 combinations (including repeated label 't' across slot 0->1!)
+        best_ref, best_ch = -np.inf, None
+        for v0 in range(2):
+            for v1 in range(2):
+                for v2 in range(2):
+                    seq = [rec.label(p) for p in slots[0].variants[v0].phones + slots[1].variants[v1].phones + slots[2].variants[v2].phones]
+                    sc = ctc_alignment_score(lp, seq, 0)
+                    if sc > best_ref:
+                        best_ref, best_ch = sc, [v0, v1, v2]
+        got_sc, got_ch = lattice_viterbi(lp, slots, rec)
+        self.assertAlmostEqual(got_sc, best_ref, places=5)
+        self.assertEqual(got_ch, best_ch)
+        # Forbidden variant check
+        alt_sc, alt_ch = lattice_viterbi(lp, slots, rec, forbidden={0: best_ch[0]})
+        self.assertNotEqual(alt_ch[0], best_ch[0])
+        self.assertLessEqual(alt_sc, got_sc + 1e-6)
+
+    def test_v11_bidirectional_lattice_insert_prune_obligatory_denasal_and_ambiguous(self):
+        from tiny_voca.align_lattice import resolve_pronunciation_lattice
+
+        class FrRec:
+            blank = 0
+            vocabulary = {
+                "<pad>": 0, "p": 1, "a": 2, "z": 3, "s": 4, "ɑ̃": 5, "k": 6, "ɔ": 7, "ʁ": 8,
+                "d": 9, "ə": 10, "v": 11, "j": 12, "ɛ̃": 13, "t": 14, "l": 15, "e": 16,
+                "m": 17, "w": 18, "ɛ": 19, "n": 20, "i": 21, "o": 22, "ø": 23, "u": 24,
+            }
+            def label(self, s): return self.vocabulary[s]
+
+        rec = FrRec()
+
+        def make_lp(phone_seq, conf=-0.05):
+            T = len(phone_seq) * 3 + 2
+            lp = np.full((T, len(rec.vocabulary)), -10.0, dtype=np.float32)
+            lp[:, 0] = -0.05
+            for i, ph in enumerate(phone_seq):
+                lp[i * 3 + 1, :] = -10.0
+                lp[i * 3 + 1, rec.label(ph)] = conf
+            lp -= np.log(np.exp(lp).sum(axis=1, keepdims=True))
+            return lp
+
+        # 1. Insert spoken optional liaison: "pas encore" (G2P omits /z/, audio speaks [z] or voiced-confused [s]!)
+        syms = ("<bos>", "p", "a", "<sp>", "ɑ̃", "k", "ɔ", "ʁ", "<eos>")
+        ph = Phonemized(syms, tuple(SYMBOL_TO_ID[s] for s in syms), (0, 0, 1, 0, 0, 0, 2, 0, 0), ())
+        upd_z, info_z = resolve_pronunciation_lattice(ph, "pas encore", make_lp(["p", "a", "z", "ɑ̃", "k", "ɔ", "ʁ"]), rec)
+        self.assertEqual(info_z["reject_reasons"], [])
+        self.assertEqual(upd_z.symbols, ("<bos>", "p", "a", "z", "<sp>", "ɑ̃", "k", "ɔ", "ʁ", "<eos>"))
+        self.assertEqual(upd_z.stress, (0, 0, 1, 0, 0, 0, 0, 2, 0, 0))  # inserted /z/ has stress=0!
+        self.assertEqual(len(info_z["acoustic_edits"]), 1)
+
+        # 2. Clean hiatus "pas encore" (NO [z] in audio) -> unchanged & zero rejects!
+        upd_clean, info_clean = resolve_pronunciation_lattice(ph, "pas encore", make_lp(["p", "a", "ɑ̃", "k", "ɔ", "ʁ"]), rec)
+        self.assertEqual(info_clean["reject_reasons"], [])
+        self.assertEqual(upd_clean.symbols, syms)
+        self.assertEqual(info_clean["acoustic_edits"], [])
+
+        # 3. Spoken optional verb liaison "devient alors" (G2P omits /t/, audio speaks [t]) -> inserts /t/!
+        syms_dv = ("<bos>", "d", "ə", "v", "j", "ɛ̃", "<sp>", "a", "l", "ɔ", "ʁ", "<eos>")
+        ph_dv = Phonemized(syms_dv, tuple(SYMBOL_TO_ID[s] for s in syms_dv), (0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0), ())
+        upd_dv, info_dv = resolve_pronunciation_lattice(ph_dv, "devient alors", make_lp(["d", "ə", "v", "j", "ɛ̃", "t", "a", "l", "ɔ", "ʁ"]), rec)
+        self.assertEqual(info_dv["reject_reasons"], [])
+        self.assertEqual(upd_dv.symbols, ("<bos>", "d", "ə", "v", "j", "ɛ̃", "t", "<sp>", "a", "l", "ɔ", "ʁ", "<eos>"))
+
+        # 4. Atomic denasalization: "moyen âge" (G2P has mwajɛn, audio has nasal mwajɛ̃ without /n/) -> restores ɛ̃!
+        syms_my = ("<bos>", "m", "w", "a", "j", "ɛ", "n", "<sp>", "a", "<eos>")
+        ph_my = Phonemized(syms_my, tuple(SYMBOL_TO_ID[s] for s in syms_my), (0, 0, 0, 0, 0, 1, 0, 0, 2, 0), ())
+        upd_my, info_my = resolve_pronunciation_lattice(ph_my, "moyen âge", make_lp(["m", "w", "a", "j", "ɛ̃", "a"]), rec)
+        self.assertEqual(info_my["reject_reasons"], [])
+        self.assertEqual(upd_my.symbols, ("<bos>", "m", "w", "a", "j", "ɛ̃", "<sp>", "a", "<eos>"))
+        self.assertEqual(upd_my.stress, (0, 0, 0, 0, 0, 1, 0, 2, 0))
+
+        # 5. Missing OBLIGATORY liaison ("les amis" & "les yeux" with NO /z/ in audio) -> REJECTED!
+        syms_la = ("<bos>", "l", "e", "z", "<sp>", "a", "m", "i", "<eos>")
+        ph_la = Phonemized(syms_la, tuple(SYMBOL_TO_ID[s] for s in syms_la), (0,) * len(syms_la), ())
+        iso_la = lambda w: {"les": ("l", "e"), "amis": ("a", "m", "i"), "yeux": ("j", "ø")}.get(w)
+        _, info_la = resolve_pronunciation_lattice(ph_la, "les amis", make_lp(["l", "e", "a", "m", "i"]), rec, isolated_phones_fn=iso_la)
+        self.assertIn("missing_obligatory_liaison", info_la["reject_reasons"])
+
+        syms_ly = ("<bos>", "l", "e", "z", "<sp>", "j", "ø", "<eos>")
+        ph_ly = Phonemized(syms_ly, tuple(SYMBOL_TO_ID[s] for s in syms_ly), (0,) * len(syms_ly), ())
+        _, info_ly = resolve_pronunciation_lattice(ph_ly, "les yeux", make_lp(["l", "e", "j", "ø"]), rec, isolated_phones_fn=iso_la)
+        self.assertIn("missing_obligatory_liaison", info_ly["reject_reasons"])
+
+        # 6. Ambiguous margin (flat/weak z emission) -> REJECTED as liaison_ambiguous!
+        lp_amb = make_lp(["p", "a", "ɑ̃", "k", "ɔ", "ʁ"])
+        # Put a borderline z peak at frame 6 (between a and ɑ̃) giving margin ~1 nat (< tau=3.0)
+        lp_amb[6, :] = -10.0
+        lp_amb[6, rec.blank] = -0.7
+        lp_amb[6, rec.label("z")] = -0.7
+        lp_amb -= np.log(np.exp(lp_amb).sum(axis=1, keepdims=True))
+        _, info_amb = resolve_pronunciation_lattice(ph, "pas encore", lp_amb, rec)
+        self.assertIn("liaison_ambiguous", info_amb["reject_reasons"])
+
+        # 7. Word-count mismatch at a liaison boundary -> FAIL CLOSED (word_alignment_ambiguous)!
+        _, info_mis = resolve_pronunciation_lattice(ph, "un deux trois quatre", make_lp(["p", "a", "ɑ̃", "k", "ɔ", "ʁ"]), rec)
+        self.assertIn("word_alignment_ambiguous", info_mis["reject_reasons"])
+
+        # 8. Lexical voicing contrast ("tous amis": G2P says tuz, audio speaks unvoiced tus) -> unpooled detects tus!
+        syms_tu = ("<bos>", "t", "u", "z", "<sp>", "a", "m", "i", "<eos>")
+        ph_tu = Phonemized(syms_tu, tuple(SYMBOL_TO_ID[s] for s in syms_tu), (0,) * len(syms_tu), ())
+        upd_tu, info_tu = resolve_pronunciation_lattice(ph_tu, "tous amis", make_lp(["t", "u", "s", "a", "m", "i"]), rec)
+        self.assertEqual(info_tu["reject_reasons"], [])
+        self.assertEqual(upd_tu.symbols, ("<bos>", "t", "u", "s", "<sp>", "a", "m", "i", "<eos>"))
+
+    def test_v11_unexplained_divergence_detector_catches_insertions_glitches_and_ignores_voicing(self):
+        from tiny_voca.align_lattice import detect_unexplained_divergences
+
+        class DivRec:
+            blank = 0
+            vocabulary = {
+                "<pad>": 0, "b": 1, "j": 2, "ɛ̃": 3, "a": 4, "v": 5, "ɑ̃": 6,
+                "t": 7, "d": 8, "s": 9, "z": 10, "n": 11, "ə": 12, "p": 13,
+            }
+            def label(self, s): return self.vocabulary[s]
+
+        rec = DivRec()
+
+        def make_lp(phone_seq):
+            T = len(phone_seq) * 3 + 4
+            lp = np.full((T, len(rec.vocabulary)), -10.0, dtype=np.float32)
+            lp[:, 0] = -0.05
+            for i, ph in enumerate(phone_seq):
+                lp[i * 3 + 2, :] = -10.0
+                lp[i * 3 + 2, rec.label(ph)] = -0.05
+            lp -= np.log(np.exp(lp).sum(axis=1, keepdims=True))
+            return lp
+
+        # 1. Unexplained [t] in "bien avant" (b j ɛ̃ <sp> a v ɑ̃) -> REJECTED!
+        syms = ("<bos>", "b", "j", "ɛ̃", "<sp>", "a", "v", "ɑ̃", "<eos>")
+        res_bad = detect_unexplained_divergences(syms, make_lp(["b", "j", "ɛ̃", "t", "a", "v", "ɑ̃"]), rec)
+        self.assertIn("unexplained_consonant", res_bad["reject_reasons"])
+
+        # 2. Clean "bien avant" -> PASS!
+        res_ok = detect_unexplained_divergences(syms, make_lp(["b", "j", "ɛ̃", "a", "v", "ɑ̃"]), rec)
+        self.assertEqual(res_ok["reject_reasons"], [])
+
+        # 3. Voicing confusion (label has 't', audio emits 'd'; label has 's', audio emits 'z') -> ZERO false reject!
+        syms_v = ("<bos>", "t", "a", "s", "a", "<eos>")
+        res_v = detect_unexplained_divergences(syms_v, make_lp(["d", "a", "z", "a"]), rec)
+        self.assertEqual(res_v["reject_reasons"], [])
+
+        # 4. Epenthetic nasal between nasal vowel and stop (ɑ̃[n]t) -> EXEMPT (zero false reject)!
+        syms_nt = ("<bos>", "ɑ̃", "t", "a", "<eos>")
+        res_nt = detect_unexplained_divergences(syms_nt, make_lp(["ɑ̃", "n", "t", "a"]), rec)
+        self.assertEqual(res_nt["reject_reasons"], [])
+
+        # 5. Impossible G2P glitch sequences ("ʁjɛ̃ɛ̃", "nnasid") -> caught!
+        res_g1 = detect_unexplained_divergences(("<bos>", "j", "ɛ̃", "ɛ̃", "<eos>"), make_lp(["j", "ɛ̃"]), rec)
+        self.assertIn("g2p_impossible_sequence", res_g1["reject_reasons"])
+        res_g2 = detect_unexplained_divergences(("<bos>", "n", "n", "a", "<eos>"), make_lp(["n", "a"]), rec)
+        self.assertIn("g2p_impossible_sequence", res_g2["reject_reasons"])
+
+        # 6. Unsupported extra phone (e.g. extra 'p' absent in audio) -> caught; missing schwa /ə/ -> IGNORED!
+        syms_extra = ("<bos>", "b", "a", "p", "v", "a", "<eos>")
+        lp_no_p = make_lp(["b", "a", "v", "a"])
+        sp_extra = token_spans(lp_no_p, [rec.label(s) for s in ("b", "a", "p", "v", "a")], 0)
+        res_ex = detect_unexplained_divergences(syms_extra, lp_no_p, rec, spans=sp_extra)
+        self.assertIn("unsupported_phone", res_ex["reject_reasons"])
+
+        syms_schwa = ("<bos>", "b", "ə", "v", "a", "<eos>")
+        lp_no_schwa = make_lp(["b", "v", "a"])
+        sp_schwa = token_spans(lp_no_schwa, [rec.label(s) for s in ("b", "ə", "v", "a")], 0)
+        res_sch = detect_unexplained_divergences(syms_schwa, lp_no_schwa, rec, spans=sp_schwa)
+        self.assertEqual(res_sch["reject_reasons"], [])
+
+        # 7. Speech in pause -> caught!
+        syms_p = ("<bos>", "b", "a", "<sp>", "v", "a", "<eos>")
+        lp_sp = np.full((60, len(rec.vocabulary)), -10.0, dtype=np.float32)
+        lp_sp[:, 0] = -0.05
+        lp_sp[4, rec.label("b")] = -0.05; lp_sp[7, rec.label("a")] = -0.05
+        # Strong sustained [t] frames inside the <sp> pause (acoustic frames 25..65 -> CTC ~13..34)
+        lp_sp[20:24, :] = -10.0; lp_sp[20:24, rec.label("t")] = -0.05
+        lp_sp[45, rec.label("v")] = -0.05; lp_sp[50, rec.label("a")] = -0.05
+        lp_sp -= np.log(np.exp(lp_sp).sum(axis=1, keepdims=True))
+        res_sp = detect_unexplained_divergences(syms_p, lp_sp, rec, durations=[0, 12, 13, 40, 15, 20, 0])
+        self.assertIn("speech_in_pause", res_sp["reject_reasons"])
+
+    def test_v11_infer_never_imports_align_or_lattice(self):
+        import subprocess, sys
+        code = (
+            "import sys, tiny_voca.infer; "
+            "bad = [m for m in sys.modules if 'tiny_voca.align' in m]; "
+            "assert not bad, f'infer imported align modules: {bad}'"
+        )
+        res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

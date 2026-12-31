@@ -183,6 +183,10 @@ def gate(row, limits):
         reasons.append("overlong_sp_pause")
     if limits.get("reject_text_audio_mismatch") and qc.get("text_audio_mismatch"):
         reasons.append(f"text_audio_mismatch:{qc['text_audio_mismatch']}")
+    for r in qc.get("lattice_reject_reasons") or ():
+        reasons.append(f"lattice:{r}")
+    for r in qc.get("divergence_reject_reasons") or ():
+        reasons.append(f"divergence:{r}")
     return reasons
 
 
@@ -216,6 +220,10 @@ def main():
     parser.add_argument("--silence-below-peak-db", type=float, default=AlignmentSettings.silence_below_peak_db)
     parser.add_argument("--verify-optional-liaisons", action="store_true",
                         help="B3: acoustically prune unpronounced optional liaison consonants using wav2vec2 CTC")
+    parser.add_argument("--bidirectional-liaisons", action="store_true",
+                        help="v1.1: restricted whole-word CTC lattice resolving spoken vs absent liaisons (fail-closed)")
+    parser.add_argument("--detect-divergences", action="store_true",
+                        help="v1.1: 1-pass Forward-Backward CTC detector for unexplained consonants, G2P glitches & speech-in-pause")
     parser.add_argument("--check-numeric-mismatch", action="store_true",
                         help="B7: detect & reject XXh00 ('heures zéro') and decimal ('point' vs 'virgule') teacher mismatches")
     parser.add_argument("--max-weak-phone-fraction", type=float, default=0.25)
@@ -233,6 +241,8 @@ def main():
     parser.add_argument("--max-sp-pause-frames", type=int, default=None)
     parser.add_argument("--reject-overlong-silent", action="store_true", default=False)
     args = parser.parse_args()
+    if args.bidirectional_liaisons and not args.detect_divergences:
+        raise ValueError("--bidirectional-liaisons requires --detect-divergences for fail-closed acoustic QC")
     if args.g2p is not None:
         set_neural_g2p(args.g2p, device=args.device)
     elif args.frontend:
@@ -243,6 +253,8 @@ def main():
         min_punct_pause_frames=args.min_punct_pause_frames,
         silence_below_peak_db=args.silence_below_peak_db,
         verify_optional_liaisons=args.verify_optional_liaisons,
+        bidirectional_liaisons=args.bidirectional_liaisons,
+        detect_divergences=args.detect_divergences,
         check_numeric_mismatch=args.check_numeric_mismatch,
     )
     limits = {key: getattr(args, key) for key in ("max_weak_phone_fraction", "min_token_probability", "max_phone_frames",
@@ -268,7 +280,8 @@ def main():
         "feature_schema_sha256": feature_schema_sha256, "frontend": frontend_fingerprint(),
         "frontend_rules": frontend_rules_fingerprint(), "frontend_rules_version": FRONTEND_RULES_VERSION,
         **frontend_runtime(), "aligner": {"model": ALIGNER_MODEL, "revision": recognizer.revision},
-        "alignment": settings.to_dict(), "refine_band": args.refine_band if args.refine else None,
+        "alignment": settings.to_dict(), "limits": limits, "stage": args.stage,
+        "refine_band": args.refine_band if args.refine else None,
         "dataset_revision": args.dataset_revision, "limit": args.limit,
         "sources": {split: file_hash(args.features / (split + ".jsonl")) for split in args.splits},
     }
@@ -291,10 +304,11 @@ def main():
             if hashes[a] & hashes[b]:
                 raise ValueError(f"sentence leakage between {a} and {b}")
 
-    # Optional isolated-word cache for B3 acoustic optional-liaison verification (fail-closed!).
+    # Optional isolated-word cache for acoustic liaison verification (fail-closed!).
     isolated_phones_fn = None
     norm_text_cache = {}
-    if settings.verify_optional_liaisons:
+    need_norm_and_iso = settings.verify_optional_liaisons or settings.bidirectional_liaisons
+    if need_norm_and_iso:
         word_phones_cache = {}
         def _isolated_phones(word):
             w = word.lower()
@@ -337,11 +351,14 @@ def main():
                         if len(ph.ids) > config.max_tokens:
                             raise ValueError(f"too_many_tokens: {len(ph.ids)} > {config.max_tokens}")
                         norm_text = None
-                        if settings.verify_optional_liaisons:
-                            th = row["text_hash"]
-                            if th not in norm_text_cache:
-                                norm_text_cache[th] = normalize_french_for_g2p(row["text"])
-                            norm_text = norm_text_cache[th]
+                        if need_norm_and_iso:
+                            if frontend() == "neural":
+                                th = row["text_hash"]
+                                if th not in norm_text_cache:
+                                    norm_text_cache[th] = normalize_french_for_g2p(row["text"])
+                                norm_text = norm_text_cache[th]
+                            else:
+                                norm_text = row["text"]
                         durations, qc, eff_ph, dropped = align_utterance(
                             recognizer, ph, item["wave"].numpy(),
                             item["prosody"][:, 1].numpy(), config, settings,
@@ -349,11 +366,13 @@ def main():
                             isolated_ends_with=isolated_phones_fn,
                             return_phonemized=True,
                         )
-                        record = {"id": row["id"], "ok": True, "durations": durations, "qc": qc}
-                        if dropped:
-                            record["symbols"] = list(eff_ph.symbols)
-                            record["stress"] = list(eff_ph.stress)
-                    except (ValueError, RuntimeError) as error:
+                        record = {
+                            "id": row["id"], "ok": True, "durations": durations, "qc": qc,
+                            "symbols": list(eff_ph.symbols), "stress": list(eff_ph.stress),
+                        }
+                        if eff_ph.symbols != ph.symbols:
+                            record["g2p_symbols"] = list(ph.symbols)
+                    except (ValueError, RuntimeError, KeyError) as error:
                         record = {"id": row["id"], "ok": False, "reason": f"{type(error).__name__}: {error}"}
                 append(stream, record, sync=count % 200 == 0 or count == len(pending))
                 done[row["id"]] = record
@@ -366,8 +385,16 @@ def main():
     if args.device.startswith("cuda"):
         torch.cuda.empty_cache()
 
-    # 2. Optional boundary refinement over all splits together.
+    # 2. Optional boundary refinement over clean rows only (exclude EVERY row failing gate()!).
+    def _eligible_for_refine(row, rec):
+        if not rec["ok"]:
+            return False
+        res = _effective_phonemized(row, rec)
+        return not gate({"unknown": list(res.unknown), "tokens": list(res.ids),
+                         "stress": list(res.stress), "qc": rec["qc"]}, limits)
+
     stages = {"ctc": {split: {key: value["durations"] for key, value in raw[split].items() if value["ok"]} for split in args.splits}}
+    refinement_skipped = False
     if args.refine:
         from .refine import refine
         directories = [args.output / f"refined-{n + 1}" for n in range(args.refine)]
@@ -377,7 +404,7 @@ def main():
                 stage = {}
                 for split in args.splits:
                     recs = {r["id"]: r for r in recover(directory / (split + ".jsonl"))}
-                    expected_ids = {k for k, v in raw[split].items() if v["ok"]}
+                    expected_ids = {row["id"] for row in rows[split] if _eligible_for_refine(row, raw[split][row["id"]])}
                     if set(recs) != expected_ids:
                         can_reuse_refined = False
                         break
@@ -397,7 +424,7 @@ def main():
             items, owners, owner_syms = [], [], []
             for split in args.splits:
                 for row in rows[split]:
-                    if raw[split][row["id"]]["ok"]:
+                    if _eligible_for_refine(row, raw[split][row["id"]]):
                         item = torch.load(args.features / row["path"], map_location="cpu", weights_only=True)
                         eff_syms = _effective_phonemized(row, raw[split][row["id"]]).symbols
                         items.append({"symbols": eff_syms, "durations": raw[split][row["id"]]["durations"],
@@ -405,18 +432,34 @@ def main():
                         owners.append((split, row["id"]))
                         owner_syms.append(list(eff_syms))
             log(f"refining {len(items)} alignments")
-            for n, durations in enumerate(refine(items, config, args.device, args.refine, args.refine_band, log=log)):
+            refined_iters = None
+            if not items:
+                log("skipping refinement: 0 eligible alignments after QC filtering")
+                refinement_skipped = True
+                refined_iters = [[] for _ in range(args.refine)]
+            else:
+                try:
+                    refined_iters = list(refine(items, config, args.device, args.refine, args.refine_band, log=log))
+                except ValueError as err:
+                    if "too few recordings" not in str(err):
+                        raise
+                    log(f"skipping refinement ({err}); keeping CTC durations for {len(items)} eligible alignments")
+                    refinement_skipped = True
+                    ctc_fallback = [list(item["durations"]) for item in items]
+                    refined_iters = [ctc_fallback for _ in range(args.refine)]
+            for n, durations in enumerate(refined_iters):
                 directory = directories[n]
-                directory.mkdir(exist_ok=True)
                 stage = {split: {} for split in args.splits}
                 stage_syms = {split: {} for split in args.splits}
                 for (split, identifier), value, syms in zip(owners, durations, owner_syms):
                     stage[split][identifier] = value
                     stage_syms[split][identifier] = syms
-                for split in args.splits:
-                    temporary = directory / (split + ".jsonl.tmp")
-                    temporary.write_text("".join(json.dumps({"id": k, "symbols": stage_syms[split][k], "durations": v}) + "\n" for k, v in stage[split].items()))
-                    temporary.replace(directory / (split + ".jsonl"))
+                if not refinement_skipped:
+                    directory.mkdir(exist_ok=True)
+                    for split in args.splits:
+                        temporary = directory / (split + ".jsonl.tmp")
+                        temporary.write_text("".join(json.dumps({"id": k, "symbols": stage_syms[split][k], "durations": v}) + "\n" for k, v in stage[split].items()))
+                        temporary.replace(directory / (split + ".jsonl"))
                 stages[f"refined-{n + 1}"] = stage
             del items
     if args.stage not in stages:
@@ -438,7 +481,7 @@ def main():
         probe[name] = {voice: summarize_offsets(collected[voice]) for voice in config.speakers}
         log({"timing_probe": name, **probe[name]})
 
-    summary = {"limits": limits, "stage": args.stage, "timing_probe": probe, "splits": {}}
+    summary = {"limits": limits, "stage": args.stage, "refinement_skipped": refinement_skipped, "timing_probe": probe, "splits": {}}
     chosen = stages[args.stage]
     phone_frames = {voice: defaultdict(list) for voice in config.speakers}
     pause_tokens = Counter()
@@ -452,6 +495,16 @@ def main():
                 rejected.append({"id": row["id"], "speaker": row["speaker"], "text": row["text"], "reasons": [record["reason"]]})
                 continue
             result = _effective_phonemized(row, record)
+            if row["id"] not in chosen[split]:
+                # Excluded from refinement stage because raw acoustic/lattice/numeric QC already rejected it.
+                pre_reasons = gate({"unknown": list(result.unknown), "tokens": list(result.ids),
+                                    "stress": list(result.stress), "qc": record["qc"]}, limits)
+                rej_rec = {"id": row["id"], "speaker": row["speaker"], "text": row["text"],
+                           "reasons": pre_reasons or ["excluded_from_stage"], "qc": record["qc"]}
+                if "g2p_symbols" in record:
+                    rej_rec["g2p_symbols"] = " ".join(record["g2p_symbols"])
+                rejected.append(rej_rec)
+                continue
             durations = chosen[split][row["id"]]
             qc_eff = dict(record["qc"])
             if args.stage != "ctc":
@@ -477,11 +530,16 @@ def main():
                      "provenance": {**row.get("provenance", {}), "dataset_revision": args.dataset_revision},
                      "acoustic": config.acoustic_fingerprint, "frontend": frontend_fingerprint(),
                      "frontend_rules": frontend_rules_fingerprint(), "annotation": fingerprint}
+            if "g2p_symbols" in record:
+                entry["g2p_symbols"] = " ".join(record["g2p_symbols"])
             if sum(durations) != row["frames"] or len(durations) != len(result.ids):
                 raise RuntimeError(f"durations of {row['id']} do not match its frames/tokens")
             reasons = gate(entry, limits)
             if reasons:
-                rejected.append({"id": row["id"], "speaker": row["speaker"], "text": row["text"], "reasons": reasons, "qc": qc_eff})
+                rej_rec = {"id": row["id"], "speaker": row["speaker"], "text": row["text"], "reasons": reasons, "qc": qc_eff}
+                if "g2p_symbols" in record:
+                    rej_rec["g2p_symbols"] = " ".join(record["g2p_symbols"])
+                rejected.append(rej_rec)
                 continue
             accepted.append(entry)
             for symbol, frames, st in zip(result.symbols, durations, result.stress):
@@ -496,10 +554,16 @@ def main():
             temporary.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in payload), encoding="utf-8")
             temporary.replace(args.output / name)
         by_voice = {voice: sum(r["speaker"] == voice for r in accepted) for voice in config.speakers}
+        edit_kinds = Counter(
+            f"{e.get('kind', '')}:{e.get('consonant', '')}"
+            for r in accepted
+            for e in (r.get("qc", {}).get("acoustic_edits") or ())
+        )
         summary["splits"][split] = {
             "accepted": len(accepted), "rejected": len(rejected), "accepted_by_voice": by_voice,
             "accepted_hours": round(sum(r["frames"] for r in accepted) * config.hop / config.sample_rate / 3600, 3),
-            "rejection_reasons": dict(Counter(reason.split(":")[0] for r in rejected for reason in r["reasons"])),
+            "acoustic_edits_accepted": dict(edit_kinds),
+            "rejection_reasons": dict(Counter(reason for r in rejected for reason in r["reasons"])),
             "qc_quantiles": {key: quantiles([raw[split][r["id"]]["qc"].get(key) for r in rows[split] if raw[split][r["id"]]["ok"]])
                              for key in ("token_probability_mean", "weak_phone_fraction", "max_phone_frames", "one_frame_phone_fraction",
                                          "phones_per_second", "vowel_voiced", "voiceless_voiced", "pause_voiced", "leading_frames",
@@ -516,7 +580,7 @@ def main():
     complete = not args.limit and set(args.splits) == set(SPLITS)
     atomic_json(args.output / "summary.json", summary)
     atomic_json(metadata_path, {"identity": identity, "fingerprint": fingerprint, "complete": complete, "stage": args.stage,
-                                "acoustic_root": str(args.features.resolve()), "limits": limits,
+                                "refinement_skipped": refinement_skipped, "acoustic_root": str(args.features.resolve()), "limits": limits,
                                 "counts": {split: summary["splits"][split]["accepted"] for split in args.splits}})
     log({"complete": complete, "splits": {s: {k: v for k, v in summary["splits"][s].items() if k != "qc_quantiles"} for s in args.splits}})
 
