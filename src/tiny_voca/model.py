@@ -790,23 +790,30 @@ class TinyVoca(nn.Module):
     @staticmethod
     def pause_threshold_logit(threshold):
         """Convert a probability pause threshold in [0, 1] to its exact logit cutoff."""
+        if (
+            isinstance(threshold, bool)
+            or not isinstance(threshold, (int, float))
+            or not math.isfinite(threshold)
+            or not 0.0 <= threshold <= 1.0
+        ):
+            raise ValueError(f"pause threshold must be a finite number in [0, 1], got {threshold!r}")
         if threshold == 0.5:
             return 0.0
-        if threshold >= 1.0:
+        if threshold == 1.0:
             return float("inf")
-        if threshold <= 0.0:
+        if threshold == 0.0:
             return float("-inf")
         return math.log(threshold / (1.0 - threshold))
 
     def predict_durations(self, hidden, mask, tokens, speed=1.0, sp_pause_threshold=0.5):
+        sp_logit = self.pause_threshold_logit(sp_pause_threshold)
         output = self.duration(hidden, mask).float()
         frames = torch.round(torch.expm1(output[..., 0].clamp(0, math.log1p(400))) / speed).long().clamp_min(1)
         # Every phoneme is audible for at least one frame. A pause-capable token
         # (edge, punctuation, word boundary) lasts its predicted length when the
         # presence logit says there is a pause, and vanishes otherwise.
         # sp (word boundary) can use a higher threshold to suppress unwanted brief hesitations.
-        if sp_pause_threshold != 0.5:
-            sp_logit = self.pause_threshold_logit(sp_pause_threshold)
+        if sp_logit != 0.0:
             threshold = torch.where(tokens == SYMBOL_TO_ID["<sp>"], sp_logit, 0.0)
         else:
             threshold = 0.0

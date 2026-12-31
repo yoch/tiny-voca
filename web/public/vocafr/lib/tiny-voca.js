@@ -791,6 +791,15 @@ export class TinyVoca {
     if (count < 1 || count > c.max_tokens || stress.length !== count || !Number.isInteger(voice) || !(voice >= 0 && voice < this.voices.length)) {
       throw new Error("expected 1 to max_tokens phoneme ids, as many stress values, and a known voice");
     }
+    if (!Number.isFinite(speed) || speed < 0.25 || speed > 4) {
+      throw new RangeError(`speed must be finite and in [0.25, 4], got ${speed}`);
+    }
+    if (!Number.isFinite(pitchShift) || !Number.isFinite(pitchRange) || pitchRange < 0 || pitchRange > 3) {
+      throw new RangeError(`pitchShift must be finite and pitchRange in [0, 3], got pitchShift=${pitchShift}, pitchRange=${pitchRange}`);
+    }
+    if (!Number.isFinite(spPauseThreshold) || spPauseThreshold < 0 || spPauseThreshold > 1) {
+      throw new RangeError(`spPauseThreshold must be finite and in [0, 1], got ${spPauseThreshold}`);
+    }
     for (let n = 0; n < count; n++) {
       if (!Number.isInteger(ids[n]) || ids[n] < 0 || ids[n] >= c.vocab_size) {
         throw new Error(`phoneme id out of range at ${n}: ${ids[n]} (vocab_size=${c.vocab_size})`);

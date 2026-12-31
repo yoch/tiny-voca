@@ -375,15 +375,17 @@ def synthesize_with_refiner(
         dur_out = host_dur_out
 
     sp_thr = (
-        float(sp_pause_threshold)
+        sp_pause_threshold
         if sp_pause_threshold is not None
         else (float(refiner.sp_pause_threshold.item()) if refiner is not None else 0.50)
     )
     pu_thr = (
-        float(punct_pause_threshold)
+        punct_pause_threshold
         if punct_pause_threshold is not None
         else (float(refiner.punct_pause_threshold.item()) if refiner is not None else 0.50)
     )
+    TinyVoca.pause_threshold_logit(sp_thr)
+    TinyVoca.pause_threshold_logit(pu_thr)
     eff_speed = model.effective_speed(speed, speakers)
     durations = FrenchProsodyRefiner.decode_durations(
         dur_out,

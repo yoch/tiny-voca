@@ -36,7 +36,7 @@ from .text import (
 )
 
 # Bump whenever Micro-TN rules change so exported GGUF/ONNX metadata tracks parity.
-MICRO_TN_VERSION = 6
+MICRO_TN_VERSION = 7
 
 # Default pretrained neural FrenchG2P weights hosted on Hugging Face (Apache-2.0, zero eSpeak).
 # PyTorch FP32 checkpoint (~5.0 MB): requires no extra runtime beyond torch and is bit-exact across CPUs.
@@ -481,10 +481,8 @@ def _format_unit(num_str: str, singular: str, plural: str, feminine: bool = Fals
     s = num_str.strip()
     if _is_round_million_int(s):
         return f"{_int_to_french_str(s)} {_unit_with_million_prep(unit)}"
-    if feminine and re.fullmatch(r"(?:[1-9]\d{0,2}(?:[ .]\d{3})+|\d+)", s):
-        if len(s) > 1 and s.startswith("0"):
-            return f"{_spell_leading_zeros(s, feminine=True)} {unit}"
-        return f"{_int_to_french_str(s, feminine=True)} {unit}"
+    if re.fullmatch(r"(?:[1-9]\d{0,2}(?:[ .]\d{3})+|\d+)", s):
+        return f"{_int_to_french_str(s, feminine=feminine)} {unit}"
     return f"{s} {unit}"
 
 
@@ -939,9 +937,15 @@ def normalize_french_for_g2p(text: str) -> str:
         s_u = "seconde" if secs < 2 else "secondes"
         return f"{_int_to_french_str(str(mins), feminine=True)} {m_u} {_int_to_french_str(str(secs), feminine=True)} {s_u}"
 
-    text = re.sub(r"\b(\d{1,3})\s*min\s*([0-5]?\d)\s*s\b(?!['’ʼ])", _min_sec, text)
-    text = re.sub(r"\b(\d{1,3})\s*[hH]\s*([0-5]\d)\s*min\b", _clock_min, text)
-    text = re.sub(r"\b(\d{1,3})\s*[hH](?:\s*([0-5]\d))?\b", _clock, text)
+    # Large/grouped/decimal hour durations FIRST so "10 000 h", "1 000 000 h", "1,5 h" are never parsed as clock times.
+    text = re.sub(
+        r"(?<![\d.])([1-9]\d{0,2}(?:[ .]\d{3})+|[1-9]\d{3,}|\d+[.,]\d+)\s*[hH]\b",
+        lambda m: _format_unit(m[1], "heure", "heures", feminine=True),
+        text,
+    )
+    text = re.sub(r"(?<![\d.,])\b(\d{1,2}|[1-9]\d{2})\s*min\s*([0-5]?\d)\s*s\b(?!['’ʼ])", _min_sec, text)
+    text = re.sub(r"(?<![\d.,])\b(\d{1,2}|[1-9]\d{2})\s*[hH]\s*([0-5]\d)\s*min\b", _clock_min, text)
+    text = re.sub(r"(?<![\d.,])\b(\d{1,2}|[1-9]\d{2})\s*[hH](?:\s*([0-5]\d))?\b", _clock, text)
     text = re.sub(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", _clock, text)
 
     # 7. Compound inline prices/heights ("5€50", "1m80") & currencies.
@@ -1009,10 +1013,16 @@ def normalize_french_for_g2p(text: str) -> str:
     )
 
     # 8. Temperatures, percentages, computing & SI units (with identifier guard on V/A/W).
+    text = re.sub(rf"({_UNIT_NUM})\s*°\s*C\b", lambda m: _format_unit(m[1], "degré Celsius", "degrés Celsius"), text)
+    text = re.sub(rf"({_UNIT_NUM})\s*°\s*F\b", lambda m: _format_unit(m[1], "degré Fahrenheit", "degrés Fahrenheit"), text)
+    text = re.sub(rf"({_UNIT_NUM})\s*°(?=\w)", lambda m: _format_unit(m[1], "degré", "degrés") + " ", text)
+    text = re.sub(rf"({_UNIT_NUM})\s*°", lambda m: _format_unit(m[1], "degré", "degrés"), text)
     text = re.sub(r"°\s*C\b", " degrés Celsius", text)
     text = re.sub(r"°\s*F\b", " degrés Fahrenheit", text)
     text = text.replace("°", " degrés ")
     text = text.replace("%", " pour cent")
+    text = re.sub(rf"({_UNIT_NUM})\s*km/h\b", lambda m: _format_unit(m[1], "kilomètre par heure", "kilomètres par heure"), text)
+    text = re.sub(rf"({_UNIT_NUM})\s*m/s\b", lambda m: _format_unit(m[1], "mètre par seconde", "mètres par seconde"), text)
     text = re.sub(r"(?<![A-Za-zÀ-ÖØ-öø-ÿŒœ_])km/h\b", " kilomètres par heure", text)
     text = re.sub(r"(?<![A-Za-zÀ-ÖØ-öø-ÿŒœ_])m/s\b", " mètres par seconde", text)
     for pat, sing, plur, fem in _MEASUREMENT_UNITS:

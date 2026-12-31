@@ -329,14 +329,33 @@ for (const workerPath of ["web/public/vocafr/worker_vocafr.js", "js/worker_fr.js
 
   // Omitted vs explicit spPauseThreshold=0.5 must be bit-exact for every voice (including Bruno)
   for (const voice of cfg.model.speakers) {
-    const rOmit = voca.synthesize(ids, stress, { voice, speed: 1.0, seed: 5 });
-    const r05 = voca.synthesize(ids, stress, { voice, speed: 1.0, spPauseThreshold: 0.5, seed: 5 });
-    assert.deepEqual(Array.from(rOmit.durations), Array.from(r05.durations), `JS durations mismatch for ${voice}`);
-    assert.equal(rOmit.audio.length, r05.audio.length);
-    for (let i = 0; i < rOmit.audio.length; i++) {
-      assert.equal(rOmit.audio[i], r05.audio[i], `JS audio mismatch at ${i} for ${voice}`);
+    for (const spd of [0.25, 1.0, 4.0]) {
+      const rOmit = voca.synthesize(ids, stress, { voice, speed: spd, seed: 5 });
+      const r05 = voca.synthesize(ids, stress, { voice, speed: spd, spPauseThreshold: 0.5, seed: 5 });
+      assert.deepEqual(Array.from(rOmit.durations), Array.from(r05.durations), `JS durations mismatch for ${voice} speed=${spd}`);
+      assert.equal(rOmit.audio.length, r05.audio.length);
+      for (let i = 0; i < rOmit.audio.length; i++) {
+        assert.equal(rOmit.audio[i], r05.audio[i], `JS audio mismatch at ${i} for ${voice} speed=${spd}`);
+      }
     }
   }
+  // Boundary thresholds 0.0 and 1.0 succeed cleanly
+  const r0 = voca.synthesize(ids, stress, { voice: "bruno", spPauseThreshold: 0, seed: 5 });
+  const r1 = voca.synthesize(ids, stress, { voice: "bruno", spPauseThreshold: 1, seed: 5 });
+  assert.equal(r1.durations[3], 0, "spPauseThreshold=1 must suppress <sp>");
+  assert.ok(r0.durations[3] >= 1, "spPauseThreshold=0 must keep <sp>");
+
+  // Invalid thresholds (NaN, +/-Inf, <0, >1) and out-of-range speeds must throw RangeError
+  for (const badThr of [NaN, Infinity, -Infinity, -0.01, 1.01]) {
+    assert.throws(() => voca.synthesize(ids, stress, { voice: "bruno", spPauseThreshold: badThr }), RangeError);
+  }
+  for (const badSpd of [NaN, Infinity, -Infinity, 0.24, 4.01, 0, -1]) {
+    assert.throws(() => voca.synthesize(ids, stress, { voice: "bruno", speed: badSpd }), RangeError);
+  }
+  for (const badPr of [NaN, Infinity, -0.1, 3.1]) {
+    assert.throws(() => voca.synthesize(ids, stress, { voice: "bruno", pitchRange: badPr }), RangeError);
+  }
+  assert.throws(() => voca.synthesize(ids, stress, { voice: "bruno", pitchShift: NaN }), RangeError);
 }
 
 console.log("ALL VOCAFR WORKER GAIN, OVER-BUDGET SPLIT & JS VOICE_SPEEDS TESTS PASSED!");

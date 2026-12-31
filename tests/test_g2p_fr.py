@@ -1269,13 +1269,29 @@ console.log(JSON.stringify({ pq, pe, pd, pc, pFast, pNorm, chunks: chunks.length
             ("01.05", "zéro un virgule zéro cinq"),
             ("01.000", "zéro un virgule zéro zéro zéro"),
             ("00,5", "zéro zéro virgule cinq"),
-            ("05 min", "zéro cinq minutes"),
-            ("01 s", "zéro une seconde"),
-            ("007 €", "zéro zéro sept euros"),
+            # Physical quantities read naturally without bogus leading zeros, while codes/IDs stay protected
+            ("05 min", "cinq minutes"),
+            ("01 s", "une seconde"),
+            ("05 kg", "cinq kilogrammes"),
+            ("007 €", "sept euros"),
+            ("Bâtiment 02 A, salle 03 V.", "Bâtiment zéro deux A, salle zéro trois V."),
+            # Grouped/large/decimal hour durations vs clock times + compound SI units with round millions
+            ("10 000 h", "dix mille heures"),
+            ("1 000 000 h", "un million d'heures"),
+            ("10000 h", "dix mille heures"),
+            ("1,5 h", "un virgule cinq heure"),
+            ("09h05 et 00h15", "neuf heures cinq et zéro heure quinze"),
+            ("1 000 000 km/h", "un million de kilomètres par heure"),
+            ("1 000 000 m/s", "un million de mètres par seconde"),
+            ("1 000 000 °C", "un million de degrés Celsius"),
+            ("1 000 000 °F", "un million de degrés Fahrenheit"),
+            ("1 000 000 °", "un million de degrés"),
+            ("1 °C et -5 °C", "un degré Celsius et moins cinq degrés Celsius"),
             # Bare "1.000" out of context preserved per existing contract (not flipped)
             ("1.000", "mille"),
             ("1.500 €", "mille cinq cents euros"),
         ]
+        self.assertEqual(MICRO_TN_VERSION, 7)
         py_outs = [normalize_french_for_g2p(raw) for raw, _ in cases]
         for (raw, expected), got in zip(cases, py_outs):
             self.assertEqual(got, expected, raw)
@@ -1381,25 +1397,90 @@ const uttLong = fitSentenceFr("a".repeat(20), mockPh, 500)[0];
 const rendered = synthesizeSplitFr(mockVoca, mockPh, uttLong, { voice: "bruno", speed: 1.0, seedRef: { n: 0 }, limit: 500 });
 const totalRenderedSamples = rendered.reduce((s, r) => s + r.audio.length, 0);
 
+// 5. Partial silent loss regression: "abcd" exceeds 500 -> bisects to "ab" (ok) + "cd" (NothingToPronounce) -> MUST throw!
+const mockPartialLoss = {
+  config: { max_chars: 512 },
+  phonemizeNormalized(norm) {
+    if (norm === "abcd") {
+      return { symbols: ["<bos>", ...Array(499).fill("a"), "<eos>"], ids: [1, ...Array(499).fill(10), 2], stress: [0, ...Array(499).fill(0), 0], unknown: [] };
+    }
+    if (norm === "ab") {
+      return { symbols: ["<bos>", "a", "b", "<eos>"], ids: [1, 10, 11, 2], stress: [0, 0, 1, 0], unknown: [] };
+    }
+    throw new Error("the text has nothing to pronounce");
+  },
+};
+let partialLossErr = "";
+try {
+  fitSentenceFr("abcd", mockPartialLoss, 500);
+} catch (e) {
+  partialLossErr = e.message;
+}
+
+// 6. Pure non-pronounceable trailing punctuation ("ab..") bisected into "ab" + ".." MUST NOT false-fail!
+const mockPunctOk = {
+  config: { max_chars: 512 },
+  phonemizeNormalized(norm) {
+    if (norm === "ab..") {
+      return { symbols: ["<bos>", ...Array(499).fill("a"), "<eos>"], ids: [1, ...Array(499).fill(10), 2], stress: [0, ...Array(499).fill(0), 0], unknown: [] };
+    }
+    if (norm === "ab") {
+      return { symbols: ["<bos>", "a", "b", "<eos>"], ids: [1, 10, 11, 2], stress: [0, 0, 1, 0], unknown: [] };
+    }
+    throw new Error("the text has nothing to pronounce");
+  },
+};
+const punctOut = fitSentenceFr("ab..", mockPunctOk, 500);
+
+// 7. synthesizeSplitFr partial drop regression: "abcd" too long in voca -> splits into "ab" (ok) + "cd" (NothingToPronounce) -> MUST throw!
+const mockVocaPartial = {
+  config: { max_tokens: 512 },
+  synthesize(ids) {
+    if (ids.length > 5) throw new Error("the utterance is too long or empty: split the text");
+    return { audio: new Float32Array(16), durations: new Int32Array(ids.length).fill(1), f0: new Float32Array(1) };
+  },
+};
+let synthPartialErr = "";
+try {
+  synthesizeSplitFr(
+    mockVocaPartial,
+    mockPartialLoss,
+    { ids: [1, 10, 11, 12, 13, 14, 2], stress: [0, 0, 0, 0, 0, 0, 0], phonemes: "a b c d", text: "abcd", span: [0, 4] },
+    { voice: "bruno", speed: 1.0, seedRef: { n: 0 }, limit: 500 },
+  );
+} catch (e) {
+  synthPartialErr = e.message;
+}
+
 console.log(JSON.stringify({
   outLen: out.length,
   rejoinedEq: rejoined === inputWord,
+  spans: out.map((u) => u.span),
   maxIds,
   textsW,
   errMsg,
   renderedParts: rendered.length,
   totalRenderedSamples,
+  partialLossErr,
+  punctOutLen: punctOut.length,
+  synthPartialErr,
 }));
 """
         res = subprocess.run(["node", "--input-type=module", "-e", script], cwd=ROOT, capture_output=True, text=True, check=True)
         out = json.loads(res.stdout)
         self.assertEqual(out["outLen"], 2)
         self.assertTrue(out["rejoinedEq"])
+        self.assertEqual(out["spans"], [[0, 125], [125, 250]])
         self.assertLessEqual(out["maxIds"], 500)
         self.assertEqual(out["textsW"], ["a", "W"])
         self.assertIn("501 > 500", out["errMsg"])
         self.assertGreaterEqual(out["renderedParts"], 2)
         self.assertGreater(out["totalRenderedSamples"], 0)
+        self.assertIn("[2..4]", out["partialLossErr"])
+        self.assertIn("cd", out["partialLossErr"])
+        self.assertEqual(out["punctOutLen"], 1)
+        self.assertIn("[2..4]", out["synthPartialErr"])
+        self.assertIn("cd", out["synthPartialErr"])
 
 
 if __name__ == "__main__":

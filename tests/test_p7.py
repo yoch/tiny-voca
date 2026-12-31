@@ -385,7 +385,17 @@ class TestP7FrenchProsodyRefiner(unittest.TestCase):
         self.assertTrue(torch.equal(i0["durations"], i1["durations"]))
         self.assertEqual(float((w0 - w1).abs().max().item()), 0.0)
 
-        # Boundary thresholds 0.0 and 1.0 must not raise ZeroDivisionError or ValueError.
+        # Boundary thresholds 0.0 and 1.0 + boundary speeds 0.25 and 4.0 (incl. Bruno 1.16)
+        for spd in (0.25, 4.0):
+            w_m, l_m, i_m = host.synthesize(toks_b, st_b, lens_b, spks_b, speed=spd, seed=11)
+            w_r, l_r, i_r = synthesize_with_refiner(
+                host, refiner, toks_b, st_b, lens_b, spks_b,
+                texts=["Bonjour monde.", "Bonjour monde."], speed=spd, seed=11, sp_pause_threshold=0.5,
+            )
+            self.assertTrue(torch.equal(l_m, l_r), f"length mismatch at boundary speed={spd}")
+            self.assertTrue(torch.equal(i_m["durations"], i_r["durations"]), f"dur mismatch at speed={spd}")
+            self.assertEqual(float((w_m - w_r).abs().max().item()), 0.0)
+
         for thr in (0.0, 1.0):
             _, _, ib = host.synthesize(toks_b, st_b, lens_b, spks_b, speed=1.0, seed=11, sp_pause_threshold=thr)
             _, _, ir = synthesize_with_refiner(
@@ -396,6 +406,36 @@ class TestP7FrenchProsodyRefiner(unittest.TestCase):
             if thr == 1.0:
                 self.assertEqual(int(ib["durations"][0, sp_idx]), 0)
                 self.assertEqual(int(ib["durations"][1, sp_idx]), 0)
+
+        # Punctuation pause threshold boundaries (0.0, 1.0) in synthesize_with_refiner
+        punct_idx = syms.index(".")
+        _, _, ip0 = synthesize_with_refiner(
+            host, None, toks_b, st_b, lens_b, spks_b, speed=1.0, seed=11, punct_pause_threshold=0.0,
+        )
+        _, _, ip1 = synthesize_with_refiner(
+            host, None, toks_b, st_b, lens_b, spks_b, speed=1.0, seed=11, punct_pause_threshold=1.0,
+        )
+        self.assertGreater(int(ip0["durations"][0, punct_idx]), 0)
+        self.assertEqual(int(ip1["durations"][0, punct_idx]), 0)
+
+        # Invalid thresholds (NaN, +/-Inf, <0, >1, bool) and out-of-range speeds must raise ValueError in both paths
+        for bad_thr in (float("nan"), float("inf"), float("-inf"), -0.01, 1.01, True, False):
+            with self.assertRaises(ValueError, msg=f"model.synthesize accepted bad sp_pause_threshold={bad_thr!r}"):
+                host.synthesize(toks_b, st_b, lens_b, spks_b, sp_pause_threshold=bad_thr)
+            with self.assertRaises(ValueError, msg=f"synthesize_with_refiner accepted bad sp_pause_threshold={bad_thr!r}"):
+                synthesize_with_refiner(host, None, toks_b, st_b, lens_b, spks_b, sp_pause_threshold=bad_thr)
+            with self.assertRaises(ValueError, msg=f"synthesize_with_refiner accepted bad punct_pause_threshold={bad_thr!r}"):
+                synthesize_with_refiner(host, None, toks_b, st_b, lens_b, spks_b, punct_pause_threshold=bad_thr)
+            with self.assertRaises(ValueError, msg=f"decode_durations accepted bad sp_pause_threshold={bad_thr!r}"):
+                FrenchProsodyRefiner.decode_durations(
+                    torch.zeros((2, len(syms), 2)), toks_b, host.phone_tokens,
+                    torch.ones_like(toks_b, dtype=torch.bool), sp_pause_threshold=bad_thr,
+                )
+        for bad_spd in (float("nan"), float("inf"), float("-inf"), 0.24, 4.01, 0.0, -1.0):
+            with self.assertRaises(ValueError):
+                host.synthesize(toks_b, st_b, lens_b, spks_b, speed=bad_spd)
+            with self.assertRaises(ValueError):
+                synthesize_with_refiner(host, None, toks_b, st_b, lens_b, spks_b, speed=bad_spd)
 
 
 if __name__ == "__main__":
