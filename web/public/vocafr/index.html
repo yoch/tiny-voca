@@ -8,6 +8,8 @@
   <meta property="og:title" content="VocaFR : six voix françaises en local (4,92 Mo · Lite 3,14 Mo)">
   <meta property="og:description" content="Synthèse vocale neuronale française 24 kHz 100 % locale dans le navigateur, jusqu'à 79× temps réel, sans serveur, sous licence Apache 2.0.">
   <meta property="og:type" content="website">
+  <meta property="og:image" content="./og.png">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231642f0'/%3E%3Cpath d='M8 18v-4m4 7V11m4 11V10m4 9v-6m4 5v-4' stroke='%23fff' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="./fonts.css">
   <link rel="stylesheet" href="./vocafr.css">
@@ -54,10 +56,6 @@
                 <option value="narration">Exemple : lecture posée</option>
               </select>
             </div>
-          </div>
-
-          <div class="flash-notice" id="flashNotice" role="status" aria-live="polite" hidden>
-            VocaFR Lite (3,14 Mo, 4 voix) est indisponible sur cet hébergement. L'écoute reste active sur VocaFR.
           </div>
 
           <div class="voice-strip" id="voiceStrip" role="radiogroup" aria-label="Sélection de la voix"></div>
@@ -150,9 +148,9 @@
                 <td class="num">~79× / ~34× temps réel</td>
               </tr>
               <tr>
-                <th scope="row">Précision phonémique (5 000 phrases)</th>
-                <td class="num">PER 0,09 % · 99,75 % liaisons conformes</td>
-                <td class="num">PER 0,10 % · 99,75 % liaisons conformes</td>
+                <th scope="row">Précision phonémique (vs réf. projet)</th>
+                <td class="num">PER 0,09 % (5 000 phr.) · 99,75 % liaisons (4 000 phr.)</td>
+                <td class="num">PER 0,10 % (5 000 phr.) · 99,75 % liaisons (4 000 phr.)</td>
               </tr>
               <tr>
                 <th scope="row">Dépendances à l'exécution</th>
@@ -180,7 +178,7 @@
         <div class="pillars-grid">
           <article class="pillar">
             <h3>Liaisons et homographes contextualisés</h3>
-            <p>Le phonétiseur neuronal intégré lit directement les horaires, nombres, sigles techniques (GGUF, ONNX) et ambiguïtés grammaticales comme « le président » face à « ils président ». Sur 4 000 phrases réelles de contrôle, le taux de liaisons fautives reste inférieur à 0,2 %.</p>
+            <p>Le phonétiseur neuronal intégré lit directement les horaires, nombres, sigles techniques (GGUF, ONNX) et ambiguïtés grammaticales comme « le président » face à « ils président ». Sur 4 000 phrases réelles de contrôle, 99,75 % des liaisons obligatoires sont conformes et aucune liaison fantôme n'apparaît sur les 117 cas pièges.</p>
           </article>
 
           <article class="pillar">
@@ -248,7 +246,7 @@ playButton<span class="tok-punc">.</span>onclick <span class="tok-punc">=</span>
         <a href="#architecture">Conception</a>
         <span class="footer-sep" aria-hidden="true">·</span>
         <a class="footer-ext" href="https://github.com/yoch/tiny-voca" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
-        <a class="footer-ext" href="https://huggingface.co/ymelka/tiny-voca-french" target="_blank" rel="noopener noreferrer">Hugging Face ↗</a>
+        <a class="footer-ext" href="https://huggingface.co/ymelka/vocafr" target="_blank" rel="noopener noreferrer">Modèle sur Hugging Face ↗</a>
       </div>
     </div>
   </footer>

@@ -86,8 +86,8 @@ body {
 .header-inner {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 24px;
+  justify-content: flex-start;
+  gap: 36px;
   height: 66px;
 }
 
@@ -940,5 +940,43 @@ body {
   *, *::before, *::after {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
+  }
+}
+
+/* HF Static Space iframe: compact vertical spacing on short desktop viewports */
+@media (min-width: 901px) and (max-height: 820px) {
+  .header-inner { height: 52px; }
+  .hero { padding-top: 6px; padding-bottom: 44px; }
+  .hero-copy { max-width: 1040px; margin-bottom: 14px; }
+  .hero-copy h1 { font-size: 2.75rem; margin-bottom: 6px; }
+  .hero-sub { max-width: 92ch; font-size: 1rem; }
+  .workbench { padding: 16px 20px; }
+  .workbench-bar, .voice-strip, .editor-wrap, .controls-row { margin-bottom: 10px; }
+  .editor-wrap textarea { min-height: 76px; }
+  .canvas-frame { height: 72px; }
+}
+
+/* VocaFR Lite (4 voices): clean 4-column tablet and 2x2 phone grids with zero orphan */
+@media (max-width: 900px) {
+  .voice-strip:not(:has(.voice-option:nth-child(5))) {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .voice-strip:not(:has(.voice-option:nth-child(5))) .voice-option:nth-child(4) {
+    border-top: 0;
+    border-left: 1px solid var(--line);
+  }
+}
+
+@media (max-width: 600px) {
+  .site-nav { display: none; }
+  .preset-select { font-size: 16px; }
+  .voice-strip:not(:has(.voice-option:nth-child(5))) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .voice-strip:not(:has(.voice-option:nth-child(5))) .voice-option:nth-child(3) {
+    border-left: 0;
+  }
+  .voice-strip:not(:has(.voice-option:nth-child(5))) .voice-option:nth-child(n + 3) {
+    border-top: 1px solid var(--line);
   }
 }

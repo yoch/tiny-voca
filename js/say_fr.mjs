@@ -4,6 +4,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { readGGUF, TinyVoca } from "./tiny-voca.js";
+import { initSimd } from "./simd.js";
 import { fromGGUF, interSentencePauseSamples, synthesizeSplitFr, utterancesOfFr } from "./g2p_fr.js";
 import { limited, wav } from "./text.js";
 
@@ -34,6 +35,7 @@ if (!Number.isFinite(speed) || speed <= 0) {
 }
 
 const started = performance.now();
+await initSimd();
 const buffer = /^https?:/.test(source)
   ? await (await fetch(source)).arrayBuffer()
   : new Uint8Array(readFileSync(source)).buffer;

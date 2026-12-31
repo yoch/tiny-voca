@@ -62,9 +62,6 @@ const PRESETS = {
 const headerEl = document.getElementById("siteHeader");
 const edStandard = document.getElementById("edStandard");
 const edFlash = document.getElementById("edFlash");
-const flashMeta = document.getElementById("flashMeta");
-const flashColNote = document.getElementById("flashColNote");
-const flashNotice = document.getElementById("flashNotice");
 const presetSelect = document.getElementById("presetSelect");
 const voiceStrip = document.getElementById("voiceStrip");
 const rosterList = document.getElementById("rosterList");
@@ -91,8 +88,6 @@ let currentEdition = "standard";
 let activeLoadToken = 0;
 let selectedVoice = "camille";
 let generatedVoice = "camille";
-let flashAvailable = null;
-let flashCheckPromise = null;
 let requestId = 0;
 let activeId = 0;
 let pendingSpeak = null;
@@ -538,34 +533,7 @@ function encodeWav(samples, sampleRate) {
   return new Blob([buffer], { type: "audio/wav" });
 }
 
-async function checkFlashAvailable() {
-  try {
-    const res = await fetch(EDITIONS.flash.url, { method: "HEAD" });
-    flashAvailable = res.ok;
-  } catch {
-    flashAvailable = false;
-  }
-  if (flashAvailable) {
-    flashMeta.textContent = "3,14 Mo · 4 voix";
-    if (flashColNote) flashColNote.hidden = true;
-  } else {
-    flashMeta.textContent = "3,14 Mo · indisponible";
-  }
-  return flashAvailable;
-}
-
-async function selectEdition(ed) {
-  if (ed === "flash") {
-    const avail = flashAvailable === null && flashCheckPromise ? await flashCheckPromise : Boolean(flashAvailable);
-    if (!avail) {
-      flashNotice.hidden = false;
-      edStandard.checked = true;
-      currentEdition = "standard";
-      return;
-    }
-    if (!edFlash.checked) return; // User switched back while HEAD probe was in flight
-  }
-  flashNotice.hidden = true;
+function selectEdition(ed) {
   if (player && player.playing) stopPlayback(false);
   currentEdition = ed;
   const conf = EDITIONS[ed];
@@ -718,6 +686,4 @@ edFlash.addEventListener("change", () => (edFlash.checked ? selectEdition("flash
 renderVoiceStrip(EDITIONS.standard.voices);
 renderRoster();
 syncCanvasSize();
-// Start Standard load immediately in parallel with Lite availability HEAD probe!
-flashCheckPromise = checkFlashAvailable();
 selectEdition("standard");
