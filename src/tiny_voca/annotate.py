@@ -223,6 +223,12 @@ def recompute_refined_qc(symbols, durations, qc_raw, wave, voiced, config, setti
     else:
         qc_eff.pop("max_pause_onset_gap_frames", None)
 
+    if "_first_phone_onset" in qc_raw:
+        first_ons = qc_raw["_first_phone_onset"]
+        if isinstance(first_ons, (bool, np.bool_)) or not isinstance(first_ons, (int, np.integer)) or int(first_ons) < 0:
+            raise ValueError(f"invalid '_first_phone_onset' value: {first_ons!r}")
+        qc_eff["leading_onset_gap_frames"] = max(0, int(first_ons) - int(dur_arr[0]))
+
     need_div = (
         bool(limits.get("require_divergences_checked")) if limits is not None else bool(settings.detect_divergences)
     )
@@ -245,16 +251,18 @@ def recompute_refined_qc(symbols, durations, qc_raw, wave, voiced, config, setti
 
 
 def load_validated_raw_journal(journal_path, split_rows, excluded_texts, limits,
-                               require_provenance=False, require_refinement_meta=False):
+                               require_provenance=False, require_refinement_meta=False,
+                               excluded_ids=None):
     """Load and strictly validate a raw alignment journal before reusing any line.
 
-    Rejects duplicate IDs, foreign IDs, prefilled ok=True lines whose text_hash is
+    Rejects duplicate IDs, foreign IDs, prefilled ok=True lines whose text_hash or id is
     excluded, missing required QC metrics for active limits, missing refinement metadata
     when ``require_refinement_meta`` is set, and (when ``require_provenance`` is set)
     records without explicit ``reused_from`` origin metadata.
     """
     if not journal_path.exists():
         return {}
+    excluded_ids = excluded_ids or {}
     expected_by_id = {row["id"]: row for row in split_rows}
     done = {}
     for record in recover(journal_path):
@@ -266,10 +274,10 @@ def load_validated_raw_journal(journal_path, split_rows, excluded_texts, limits,
         row = expected_by_id[rid]
         if require_provenance and not record.get("reused_from"):
             raise ValueError(f"prefilled raw journal record {rid!r} lacks explicit reused_from provenance")
-        if row["text_hash"] in excluded_texts:
+        if row["text_hash"] in excluded_texts or rid in excluded_ids:
             if record.get("ok"):
                 raise ValueError(
-                    f"prefilled raw journal contains ok=True for excluded text_hash {row['text_hash']} (id={rid!r})"
+                    f"prefilled raw journal contains ok=True for excluded record {rid!r} (text_hash={row['text_hash']})"
                 )
         elif record.get("ok"):
             qc = record.get("qc")
@@ -294,8 +302,9 @@ def load_validated_raw_journal(journal_path, split_rows, excluded_texts, limits,
     return done
 
 
-def verify_completion_invariants(split, split_rows, accepted, rejected, excluded_texts, limits):
+def verify_completion_invariants(split, split_rows, accepted, rejected, excluded_texts, limits, excluded_ids=None):
     """Verify exact partition, uniqueness, exclusion compliance, and loader invariants before completion."""
+    excluded_ids = excluded_ids or {}
     src_by_id = {r["id"]: r for r in split_rows}
     acc_ids = [r["id"] for r in accepted]
     rej_ids = [r["id"] for r in rejected]
@@ -314,6 +323,8 @@ def verify_completion_invariants(split, split_rows, accepted, rejected, excluded
         row = src_by_id[entry["id"]]
         if entry["text_hash"] in excluded_texts:
             raise RuntimeError(f"excluded text_hash {entry['text_hash']} leaked into accepted {split} ({entry['id']})")
+        if entry["id"] in excluded_ids:
+            raise RuntimeError(f"excluded id {entry['id']} leaked into accepted {split}")
         if sum(entry["durations"]) != row["frames"] or len(entry["durations"]) != len(entry["tokens"]):
             raise RuntimeError(f"duration/frame/token invariant failed for {entry['id']}")
         if any(s not in (0, 1, 2) for s in entry["stress"]):
@@ -493,6 +504,10 @@ def main():
                         help="v1.2: reject clips whose residual post-pause onset gap exceeds N frames")
     parser.add_argument("--exclude-texts", type=Path, default=None,
                         help="v1.2: JSON list of curated broken-source text_hash records to exclude across all splits/voices")
+    parser.add_argument("--exclude-ids", type=Path, default=None,
+                        help="v1.2d: JSON list of curated single-recording id records to quarantine without dropping sibling voices")
+    parser.add_argument("--ctc-cache", type=Path, default=None,
+                        help="Optional persistent directory caching wav2vec2 log_probs (fp16 .npz keyed by aligner revision & clip id) to avoid recomputing wav2vec2 on future alignment/lattice iterations")
     parser.add_argument("--reject-overlong-silent", action="store_true", default=False)
     args = parser.parse_args()
     if args.bidirectional_liaisons and not args.detect_divergences:
@@ -526,6 +541,12 @@ def main():
         exclude_texts_sha256 = file_hash(args.exclude_texts)
         for rec in json.loads(args.exclude_texts.read_text(encoding="utf-8")):
             excluded_texts[rec["text_hash"]] = rec.get("reason", "curated_text_exclusion")
+    excluded_ids: dict[str, str] = {}
+    exclude_ids_sha256 = None
+    if args.exclude_ids is not None:
+        exclude_ids_sha256 = file_hash(args.exclude_ids)
+        for rec in json.loads(args.exclude_ids.read_text(encoding="utf-8")):
+            excluded_ids[rec["id"]] = rec.get("reason", "curated_id_exclusion")
     started = time.time()
 
     def log(message):
@@ -544,6 +565,7 @@ def main():
         **frontend_runtime(), "aligner": {"model": ALIGNER_MODEL, "revision": recognizer.revision},
         "alignment": settings.to_dict(), "limits": limits, "stage": args.stage,
         "exclude_texts_sha256": exclude_texts_sha256,
+        **({"exclude_ids_sha256": exclude_ids_sha256} if exclude_ids_sha256 is not None else {}),
         "refine_band": args.refine_band if args.refine else None,
         "dataset_revision": args.dataset_revision, "limit": args.limit,
         "sources": {split: file_hash(args.features / (split + ".jsonl")) for split in args.splits},
@@ -614,6 +636,7 @@ def main():
             journal, rows[split], excluded_texts, limits,
             require_provenance=is_migrated_seed,
             require_refinement_meta=(args.stage != "ctc"),
+            excluded_ids=excluded_ids,
         )
         pending = [row for row in rows[split] if row["id"] not in done]
         log(f"aligning {split}: {len(pending)} pending, {len(done)} done")
@@ -621,6 +644,11 @@ def main():
             for count, row in enumerate(pending, 1):
                 if row["text_hash"] in excluded_texts:
                     record = {"id": row["id"], "ok": False, "reason": f"curated_exclusion:{excluded_texts[row['text_hash']]}"}
+                    append(stream, record, sync=count % 200 == 0 or count == len(pending))
+                    done[row["id"]] = record
+                    continue
+                if row["id"] in excluded_ids:
+                    record = {"id": row["id"], "ok": False, "reason": f"curated_id_exclusion:{excluded_ids[row['id']]}"}
                     append(stream, record, sync=count % 200 == 0 or count == len(pending))
                     done[row["id"]] = record
                     continue
@@ -650,6 +678,8 @@ def main():
                             norm_text=norm_text, raw_text=row["text"],
                             isolated_ends_with=isolated_phones_fn,
                             return_phonemized=True,
+                            ctc_cache_dir=args.ctc_cache,
+                            cache_key=row["id"],
                         )
                         record = {
                             "id": row["id"], "ok": True, "durations": durations, "qc": qc,
@@ -831,7 +861,7 @@ def main():
                 else:
                     pause_tokens[symbol] += 1
                     pause_nonzero[symbol] += frames > 0
-        verify_completion_invariants(split, rows[split], accepted, rejected, excluded_texts, limits)
+        verify_completion_invariants(split, rows[split], accepted, rejected, excluded_texts, limits, excluded_ids=excluded_ids)
         for name, payload in ((split + ".jsonl", accepted), (split + ".rejected.jsonl", rejected)):
             temporary = args.output / (name + ".tmp")
             temporary.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in payload), encoding="utf-8")
@@ -850,11 +880,11 @@ def main():
             "qc_quantiles": {key: quantiles([raw[split][r["id"]]["qc"].get(key) for r in rows[split] if raw[split][r["id"]]["ok"]])
                              for key in ("token_probability_mean", "weak_phone_fraction", "max_phone_frames", "one_frame_phone_fraction",
                                          "phones_per_second", "vowel_voiced", "voiceless_voiced", "pause_voiced", "leading_frames",
-                                         "trailing_frames", "pause_level_db", "max_pause_onset_gap_frames")},
+                                         "trailing_frames", "pause_level_db", "max_pause_onset_gap_frames", "leading_onset_gap_frames")},
             "qc_quantiles_accepted": {key: quantiles([r["qc"].get(key) for r in accepted])
                                       for key in ("token_probability_mean", "weak_phone_fraction", "max_phone_frames", "one_frame_phone_fraction",
                                                   "phones_per_second", "vowel_voiced", "voiceless_voiced", "pause_voiced", "leading_frames",
-                                                  "trailing_frames", "pause_level_db", "max_pause_onset_gap_frames")},
+                                                  "trailing_frames", "pause_level_db", "max_pause_onset_gap_frames", "leading_onset_gap_frames")},
         }
     summary["phone_duration_frames"] = {
         voice: {symbol: {"count": len(values), "mean": round(float(np.mean(values)), 2), "median": float(np.median(values)),

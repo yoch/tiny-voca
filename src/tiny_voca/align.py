@@ -31,6 +31,7 @@ scratch on these labels.
 
 from dataclasses import dataclass
 import math
+from pathlib import Path
 import re
 import unicodedata
 import numpy as np
@@ -41,7 +42,7 @@ ALIGNER_MODEL = "facebook/wav2vec2-lv-60-espeak-cv-ft"
 ALIGNER_RATE = 16000
 ALIGNER_STRIDE = 320          # samples at 16 kHz: 20 ms
 ALIGNER_CENTER = 200          # a frame's centre: 12.5 ms after its start
-ALIGNMENT_VERSION = 7
+ALIGNMENT_VERSION = 8
 PAUSING = (",", ".", "?", "!", ";", ":", "—", "…")
 # Every inventory phone is a label of the recogniser (checked when it loads);
 # only the unknown-phone token needs a stand-in.
@@ -193,15 +194,18 @@ def pause_carrier(symbols, group):
     return group[0]
 
 
-def _best_pause_span(silent_mask, min_pause_frames, level_db=None, breath_ceiling_db=None, max_bridge=2,
-                     max_quiet_bridge=8):
+def _best_pause_span(silent_mask, min_pause_frames, level_db=None, breath_ceiling_db=None,
+                     inhale_ceiling_db=None, max_bridge=2, max_quiet_bridge=8, max_inhale_bridge=48):
     """Find the best pause span ``(start, end_exclusive)`` inside a gap between two phones.
 
     Requires at least one INDIVIDUAL contiguous silent run of ``>= min_pause_frames``
-    (so separate short dips like 2+2 or 3+3 can never sum into a fake pause). Adjacent
-    silent runs are merged across a brief blip (``<= max_bridge``) or bounded quiet inhale
-    (``<= max_quiet_bridge``) ONLY when the intervening frames stay below ``breath_ceiling_db``
-    (never loud speech or unbounded weak fricatives).
+    (so separate short dips like 2+2 or 3+3 can never sum into a fake pause), OR a
+    genuine inhale-bridged pause (two silent dips bridged strictly below ``inhale_ceiling_db``
+    with ``>= 4`` total silent frames and span ``>= max(12, min_pause_frames)``). Adjacent
+    silent runs are merged across a brief blip (``<= max_bridge``), bounded quiet breath
+    (``<= max_quiet_bridge`` below ``breath_ceiling_db``), or deep quiet inhale
+    (``<= max_inhale_bridge`` strictly below ``inhale_ceiling_db``), never loud speech or
+    continuous weak fricatives (which lack flanking silence dips).
     """
     n = len(silent_mask)
     if n == 0 or not silent_mask.any():
@@ -213,117 +217,167 @@ def _best_pause_span(silent_mask, min_pause_frames, level_db=None, breath_ceilin
             j = i + 1
             while j < n and silent_mask[j]:
                 j += 1
-            runs.append([i, j, j - i, j - i])  # [start, end, sil_total, max_single_run]
+            runs.append([i, j, j - i, j - i, False])  # [start, end, sil_total, max_single_run, used_inhale]
             i = j
         else:
             i += 1
-    # Merge runs only across quiet non-speech frames (< breath_ceiling_db when level_db is known)
+    # Merge runs only across quiet non-speech frames (< breath_ceiling_db / < inhale_ceiling_db)
     merged = [runs[0]]
     for r in runs[1:]:
         prev = merged[-1]
         gap = r[0] - prev[1]
         gap_quiet = (True if (level_db is None or breath_ceiling_db is None)
                      else bool(np.all(level_db[prev[1]:r[0]] < breath_ceiling_db)))
-        can_bridge = (gap <= max_bridge and gap_quiet) or (
+        gap_inhale = (False if (level_db is None or inhale_ceiling_db is None)
+                      else bool(np.all(level_db[prev[1]:r[0]] < inhale_ceiling_db)))
+        can_std = (gap <= max_bridge and gap_quiet) or (
             level_db is not None and breath_ceiling_db is not None
             and gap <= max_quiet_bridge
             and prev[2] >= 3 and r[2] >= 3 and gap_quiet
         )
-        if can_bridge:
+        can_inhale = (
+            not can_std
+            and gap <= max_inhale_bridge
+            and (prev[2] >= 2 or r[2] >= 2)
+            and gap_inhale
+        )
+        if can_std or can_inhale:
             prev[1] = r[1]
             prev[2] += r[2]
             prev[3] = max(prev[3], r[3])
+            prev[4] = prev[4] or can_inhale
         else:
             merged.append(r)
-    valid = [r for r in merged if r[3] >= min_pause_frames]
+    valid = [
+        r for r in merged
+        if r[3] >= min_pause_frames
+        or (r[4] and r[2] >= 4 and (r[1] - r[0]) >= max(12, min_pause_frames))
+    ]
     if not valid:
         return None
-    best = max(valid, key=lambda r: (r[2], r[1] - r[0]))
+    best = max(valid, key=lambda r: (r[1] - r[0] if r[4] else r[2], r[2], r[1] - r[0]))
     return best[0], best[1]
 
 
-def _edge_silent_length(silent_mask, min_pause_frames, from_end=False, level_db=None, breath_ceiling_db=None, max_bridge=2,
-                        max_quiet_bridge=8):
+def _edge_silent_length(silent_mask, min_pause_frames, from_end=False, level_db=None, breath_ceiling_db=None,
+                        inhale_ceiling_db=None, max_bridge=2, max_quiet_bridge=8, max_inhale_bridge=45):
     """Leading (or trailing if ``from_end``) silence length for BOS/EOS.
 
     Walks from the clip boundary bridging brief quiet blips (``<= max_bridge``) or bounded
     quiet exhales (``<= max_quiet_bridge``) strictly below ``breath_ceiling_db``, and also
     captures a genuine ``>= min_pause_frames`` silent run separated from the clip boundary
     by at most ``max_quiet_bridge`` quiet frames (never swallowing loud bursts or long speech).
+    When ``inhale_ceiling_db`` is provided, additionally extends across deeper quiet breaths
+    (``< inhale_ceiling_db``, ``<= max_inhale_bridge``) stopping strictly at the last genuinely
+    silent frame so trailing/leading consonants on the speech side are never consumed.
     """
     seq = silent_mask[::-1] if from_end else silent_mask
     lvl = level_db[::-1] if (level_db is not None and from_end) else level_db
     n = len(seq)
     if n == 0 or not seq.any():
         return 0
-    pos = 0
+    base = 0
     # Start walking from frame 0 if frame 0 is silent, or if the FIRST valid silent run
     # (>= min_pause_frames, bridged across quiet dips) starts within max_quiet_bridge of edge.
     if not seq[0]:
-        if lvl is None or breath_ceiling_db is None:
-            return 0
-        # Scan only the prefix up to max_quiet_bridge for the first silent frame, then walk from it.
+        if lvl is not None and breath_ceiling_db is not None:
+            first_sil = None
+            for idx in range(min(n, max_quiet_bridge + 1)):
+                if seq[idx]:
+                    first_sil = idx
+                    break
+                if lvl[idx] >= breath_ceiling_db:
+                    first_sil = None
+                    break
+            if first_sil is not None:
+                end_pos = first_sil
+                max_run = 0
+                while end_pos < n:
+                    run_start = end_pos
+                    while end_pos < n and seq[end_pos]:
+                        end_pos += 1
+                    max_run = max(max_run, end_pos - run_start)
+                    if end_pos >= n:
+                        break
+                    nxt = end_pos
+                    while nxt < n and not seq[nxt]:
+                        nxt += 1
+                    if nxt >= n:
+                        break
+                    gap = nxt - end_pos
+                    run_end = nxt
+                    while run_end < n and seq[run_end]:
+                        run_end += 1
+                    gap_quiet = bool(np.all(lvl[end_pos:nxt] < breath_ceiling_db))
+                    if (gap <= max_bridge and gap_quiet) or (gap <= max_quiet_bridge and (run_end - nxt) >= 3 and gap_quiet):
+                        end_pos = nxt
+                    else:
+                        break
+                base = end_pos if max_run >= min_pause_frames else 0
+    else:
+        pos = 0
+        while pos < n:
+            while pos < n and seq[pos]:
+                pos += 1
+            if pos >= n:
+                break
+            nxt = pos
+            while nxt < n and not seq[nxt]:
+                nxt += 1
+            if nxt >= n:
+                break
+            gap = nxt - pos
+            run_end = nxt
+            while run_end < n and seq[run_end]:
+                run_end += 1
+            gap_quiet = (True if (lvl is None or breath_ceiling_db is None)
+                         else bool(np.all(lvl[pos:nxt] < breath_ceiling_db)))
+            if gap <= max_bridge and gap_quiet:
+                pos = run_end
+            elif (lvl is not None and breath_ceiling_db is not None
+                  and gap <= max_quiet_bridge
+                  and (run_end - nxt) >= 3
+                  and gap_quiet):
+                pos = run_end
+            else:
+                break
+        base = pos
+
+    if lvl is None or inhale_ceiling_db is None:
+        return base
+    # Strictly additive quiet-breath bridging up to the last genuinely silent frame
+    if not seq[0]:
         first_sil = None
         for idx in range(min(n, max_quiet_bridge + 1)):
             if seq[idx]:
                 first_sil = idx
                 break
-            if lvl[idx] >= breath_ceiling_db:
-                return 0
+            if lvl[idx] >= inhale_ceiling_db:
+                return base
         if first_sil is None:
-            return 0
-        # Verify the silent run starting at first_sil (bridged across quiet blips) has a run >= min_pause_frames
-        end_pos = first_sil
-        max_run = 0
-        while end_pos < n:
-            run_start = end_pos
-            while end_pos < n and seq[end_pos]:
-                end_pos += 1
-            max_run = max(max_run, end_pos - run_start)
-            if end_pos >= n:
-                break
-            nxt = end_pos
-            while nxt < n and not seq[nxt]:
-                nxt += 1
-            if nxt >= n:
-                break
-            gap = nxt - end_pos
-            run_end = nxt
-            while run_end < n and seq[run_end]:
-                run_end += 1
-            gap_quiet = bool(np.all(lvl[end_pos:nxt] < breath_ceiling_db))
-            if (gap <= max_bridge and gap_quiet) or (gap <= max_quiet_bridge and (run_end - nxt) >= 3 and gap_quiet):
-                end_pos = nxt
-            else:
-                break
-        return end_pos if max_run >= min_pause_frames else 0
-    while pos < n:
-        while pos < n and seq[pos]:
-            pos += 1
-        if pos >= n:
-            break
-        # Find next silent run
-        nxt = pos
-        while nxt < n and not seq[nxt]:
-            nxt += 1
-        if nxt >= n:
-            break
-        gap = nxt - pos
-        run_end = nxt
-        while run_end < n and seq[run_end]:
-            run_end += 1
-        gap_quiet = (True if (lvl is None or breath_ceiling_db is None)
-                     else bool(np.all(lvl[pos:nxt] < breath_ceiling_db)))
-        if gap <= max_bridge and gap_quiet:
-            pos = run_end
-        elif (lvl is not None and breath_ceiling_db is not None
-              and gap <= max_quiet_bridge
-              and (run_end - nxt) >= 3
-              and gap_quiet):
-            pos = run_end
+            return base
+    last_sil = -1
+    sil_total = 0
+    max_run = 0
+    cur_sil = 0
+    cur_nonsil = 0
+    for idx in range(n):
+        if seq[idx]:
+            cur_sil += 1
+            cur_nonsil = 0
+            sil_total += 1
+            if cur_sil > max_run:
+                max_run = cur_sil
+            last_sil = idx
         else:
-            break
-    return pos
+            cur_sil = 0
+            cur_nonsil += 1
+            if cur_nonsil > max_inhale_bridge or lvl[idx] >= inhale_ceiling_db:
+                break
+    cand = last_sil + 1
+    if cand > base and (max_run >= min_pause_frames or (sil_total >= max(5, min_pause_frames - 1) and cand >= max(12, min_pause_frames))):
+        return cand
+    return base
 
 
 def _phone_onsets_and_keeps(spans, frames, hop, sample_rate, settings):
@@ -342,6 +396,14 @@ def _phone_onsets_and_keeps(spans, frames, hop, sample_rate, settings):
     for k in range(1, count):
         starts[k] = max(starts[k], keep[k - 1] + 1)
     return starts, keep
+
+
+def _first_phone_onset(spans, frames, hop, sample_rate, settings, first_keep):
+    """True acoustic onset frame of the first phoneme (before ``starts[0] = 0`` clamping)."""
+    stride = ALIGNER_STRIDE / ALIGNER_RATE
+    first_em = float(spans[0][0]) * stride
+    seconds = np.arange(frames) * hop / sample_rate
+    return min(int(np.searchsorted(seconds, first_em + settings.onset_offset_seconds, side="left")), int(first_keep))
 
 
 def assemble(symbols, spans, frames, silent, hop, sample_rate, settings, level_db=None):
@@ -365,24 +427,31 @@ def assemble(symbols, spans, frames, silent, hop, sample_rate, settings, level_d
     lead = _edge_silent_length(
         silent[:keep[0]], settings.min_pause_frames, from_end=False,
         level_db=level_db[:keep[0]] if level_db is not None else None,
-        breath_ceiling_db=breath_ceiling,
+        breath_ceiling_db=breath_ceiling, inhale_ceiling_db=inhale_ceiling,
     )
-    # v1.2: Extend leading BOS across contiguous quiet inhale breath (< p95 - 22 dB) up to
-    # first phone's wav2vec2 onset (protecting stop closures and weak fricatives).
-    if lead and level_db is not None and inhale_ceiling is not None:
-        stride = ALIGNER_STRIDE / ALIGNER_RATE
-        first_em = float(spans[0][0]) * stride
-        seconds = np.arange(frames) * hop / sample_rate
-        first_onset = min(int(np.searchsorted(seconds, first_em + settings.onset_offset_seconds, side="left")), int(keep[0]))
+    # v1.2d: Progressively extend leading BOS across contiguous quiet inhale (< p95 - 22 dB)
+    # up to first phone's wav2vec2 onset (protecting stop closures and never cancelling the
+    # whole extension on a single speech-onset frame right before first_onset).
+    if level_db is not None and inhale_ceiling is not None:
+        first_onset = _first_phone_onset(spans, frames, hop, sample_rate, settings, keep[0])
         bos_cap = max(lead, first_onset - (4 if symbols[phones[0]] in _STOP_PHONES else 0))
-        if bos_cap > lead and bool(np.all((level_db[lead:bos_cap] < inhale_ceiling) | silent[lead:bos_cap])):
-            lead = bos_cap
+        if lead > 0 and bos_cap > lead:
+            ext = lead
+            while ext < bos_cap and (silent[ext] or level_db[ext] < inhale_ceiling):
+                ext += 1
+            lead = ext
+        elif lead == 0 and bos_cap >= settings.min_pause_frames:
+            ext = 0
+            while ext < bos_cap and (silent[ext] or level_db[ext] < inhale_ceiling):
+                ext += 1
+            if ext >= settings.min_pause_frames and int(silent[:ext].sum()) >= 2:
+                lead = ext
     if lead:
         token[:lead] = 0
     trail = _edge_silent_length(
         silent[keep[-1] + 1:], settings.min_pause_frames, from_end=True,
         level_db=level_db[keep[-1] + 1:] if level_db is not None else None,
-        breath_ceiling_db=breath_ceiling,
+        breath_ceiling_db=breath_ceiling, inhale_ceiling_db=inhale_ceiling,
     )
     if trail:
         token[frames - trail:] = len(symbols) - 1
@@ -402,14 +471,18 @@ def assemble(symbols, spans, frames, silent, hop, sample_rate, settings, level_d
                    else settings.min_pause_frames)
         region = silent[keep[k] + 1:keep[k + 1]]
         reg_lvl = level_db[keep[k] + 1:keep[k + 1]] if level_db is not None else None
-        span = _best_pause_span(region, min_req, level_db=reg_lvl, breath_ceiling_db=breath_ceiling)
+        span = _best_pause_span(
+            region, min_req, level_db=reg_lvl,
+            breath_ceiling_db=breath_ceiling, inhale_ceiling_db=inhale_ceiling,
+        )
         if span is None:
             continue
         p_start = keep[k] + 1 + span[0]
         p_end = keep[k] + 1 + span[1]
-        # v1.2: Extend interior pause across contiguous quiet inhale breath frames (< p95 - 22 dB)
-        # up to the next phone's wav2vec2 onset (starts[k + 1]), leaving 4 frames for stop closures!
-        # Fixes the 3,027 v1.1 clips where 200-530ms of -38..-46dB inhale breath leaked into `right`.
+        # Extend interior pause rightward across contiguous quiet inhale (< p95 - 22 dB) up to
+        # the next phone's wav2vec2 onset (protecting stop closures), and leftward across quiet
+        # breath BEFORE p_start only when it bridges back to genuine silence (>= 2 silent frames),
+        # stopping strictly at the left edge of that silence so trailing consonants are protected.
         if level_db is not None and inhale_ceiling is not None:
             target_end = int(starts[k + 1]) - (4 if symbols[right] in _STOP_PHONES else 0)
             target_end = min(target_end, int(keep[k + 1]))
@@ -418,6 +491,15 @@ def assemble(symbols, spans, frames, silent, hop, sample_rate, settings, level_d
                 while ext < target_end and (silent[ext] or level_db[ext] < inhale_ceiling):
                     ext += 1
                 p_end = ext
+            left_floor = int(keep[k]) + 1 + (3 if symbols[left] in _STOP_PHONES else 1)
+            if p_start > left_floor:
+                ext = p_start
+                while ext > left_floor and (silent[ext - 1] or level_db[ext - 1] < inhale_ceiling):
+                    ext -= 1
+                while ext < p_start and not silent[ext]:
+                    ext += 1
+                if p_start - ext >= 4 and int(silent[ext:p_start].sum()) >= 2:
+                    p_start = ext
         token[keep[k] + 1:p_start] = left
         token[p_start:p_end] = carrier
         token[p_end:keep[k + 1]] = right
@@ -756,13 +838,42 @@ def max_pause_onset_gap(symbols, durations, phone_onsets):
     return int(max_gap)
 
 
+def _load_cached_log_probs(cache_dir, revision, cache_key, expected_wave_len):
+    if not cache_dir or not cache_key:
+        return None
+    sub = cache_key[:2] if len(cache_key) >= 2 else "00"
+    path = Path(cache_dir) / revision / sub / f"{cache_key}.npz"
+    if not path.is_file():
+        return None
+    with np.load(path) as data:
+        if int(data["wave_len"]) != int(expected_wave_len):
+            return None
+        return data["log_probs"].astype(np.float32)
+
+
+def _save_cached_log_probs(cache_dir, revision, cache_key, wave_len, log_probs):
+    if not cache_dir or not cache_key:
+        return
+    sub = cache_key[:2] if len(cache_key) >= 2 else "00"
+    path = Path(cache_dir) / revision / sub / f"{cache_key}.npz"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp.npz")
+    np.savez_compressed(tmp, log_probs=np.asarray(log_probs, dtype=np.float16), wave_len=np.int64(wave_len))
+    tmp.replace(path)
+
+
 def align_utterance(recognizer, phonemized, wave, voiced, config, settings,
-                    norm_text=None, raw_text=None, isolated_ends_with=None, return_phonemized=False):
+                    norm_text=None, raw_text=None, isolated_ends_with=None, return_phonemized=False,
+                    ctc_cache_dir=None, cache_key=None):
     """Return ``(durations, qc)`` (or ``(durations, qc, phonemized, dropped)``) for one recording."""
     frames = len(wave) // config.hop
     if len(wave) != frames * config.hop or len(voiced) != frames:
         raise ValueError("waveform length must be frames * hop")
-    log_probs = recognizer.log_probs(wave, config.sample_rate)
+    rev = getattr(recognizer, "revision", "unknown")
+    log_probs = _load_cached_log_probs(ctc_cache_dir, rev, cache_key, len(wave))
+    if log_probs is None:
+        log_probs = recognizer.log_probs(wave, config.sample_rate)
+        _save_cached_log_probs(ctc_cache_dir, rev, cache_key, len(wave), log_probs)
 
     # 1. Run numeric mismatch check FIRST on original symbols (e.g. "8h00 à" read as
     # "heures zéro" must be caught before any liaison lattice could absorb [z]).
@@ -799,12 +910,16 @@ def align_utterance(recognizer, phonemized, wave, voiced, config, settings,
                  config.sample_rate, wave=wave, silent=silent)
     qc["silence_threshold_db"] = round(threshold, 1)
 
-    # Flag pause-to-onset gap using the exact same onset calculation as assemble().
+    # Flag pause-to-onset gap and leading-BOS onset gap using the exact same onset calculation as assemble().
     phones_idx = [i for i, s in enumerate(symbols) if s in PHONE_SET or s == UNK]
     if len(phones_idx) == len(spans):
-        starts_f, _ = _phone_onsets_and_keeps(spans, frames, config.hop, config.sample_rate, settings)
+        starts_f, keep_f = _phone_onsets_and_keeps(spans, frames, config.hop, config.sample_rate, settings)
+        first_ons = _first_phone_onset(spans, frames, config.hop, config.sample_rate, settings, keep_f[0])
         qc["max_pause_onset_gap_frames"] = max_pause_onset_gap(symbols, durations, starts_f)
+        qc["leading_onset_gap_frames"] = max(0, first_ons - int(durations[0]))
         qc["_phone_onsets"] = [int(x) for x in starts_f]
+        qc["_first_phone_onset"] = int(first_ons)
+        qc["_ctc_spans"] = [[int(a), int(b)] for a, b in spans]
 
     if lattice_info is not None:
         if lattice_info.get("acoustic_edits"):

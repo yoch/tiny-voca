@@ -198,6 +198,21 @@ class AnnotateProvenanceTests(unittest.TestCase):
         bad_frames = [{**good_acc[0], "durations": [0, 39, 0]}]
         with self.assertRaises(RuntimeError):
             verify_completion_invariants("train", rows, bad_frames, good_rej, excl, lim)
+        # Single-clip excluded_ids quarantines ONLY the targeted recording while sibling voice stays valid
+        rows_sib = [_make_row("id1_claire", "Même texte.", frames=40), _make_row("id1_david", "Même texte.", frames=40)]
+        acc_sib = [{"id": "id1_claire", "text_hash": rows_sib[0]["text_hash"], "tokens": toks, "stress": [0, 1, 0],
+                    "durations": [0, 40, 0], "unknown": [], "qc": _ok_qc()}]
+        rej_sib = [{"id": "id1_david", "reasons": ["curated_id_exclusion:misread"]}]
+        verify_completion_invariants("train", rows_sib, acc_sib, rej_sib, {}, lim, excluded_ids={"id1_david": "misread"})
+        with self.assertRaises(RuntimeError):
+            verify_completion_invariants("train", rows_sib, acc_sib + [{**acc_sib[0], "id": "id1_david"}], [], {}, lim,
+                                         excluded_ids={"id1_david": "misread"})
+        # load_validated_raw_journal also rejects ok=True for an excluded single recording id
+        with tempfile.TemporaryDirectory() as tmp:
+            j = Path(tmp) / "train.jsonl"
+            j.write_text(json.dumps({"id": "id1_david", "ok": True, "durations": [40], "qc": _ok_qc()}) + "\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_validated_raw_journal(j, rows_sib, {}, lim, excluded_ids={"id1_david": "misread"})
 
     def test_annotate_cli_refuses_orphaned_raw_journal_and_modified_identity_on_resume(self):
         import sys
@@ -288,6 +303,51 @@ class AnnotateProvenanceTests(unittest.TestCase):
             (ann / "train.jsonl").write_text(json.dumps(row) + "\n" + json.dumps(row_bad) + "\n", encoding="utf-8")
             with self.assertRaises(ValueError):
                 AnnotatedDataset(ann / "train.jsonl", cfg, acoustic_root=feat, allow_historical_frontend_rules=True)
+
+    def test_align_utterance_ctc_cache_reuses_log_probs_and_persists_spans(self):
+        import numpy as np
+        from tiny_voca.align import AlignmentSettings, align_utterance
+        from tiny_voca.config import Config
+        from tiny_voca.text import Phonemized
+
+        cfg = Config()
+        settings = AlignmentSettings()
+        syms = ("<bos>", "a", "t", "<eos>")
+        ph = Phonemized(syms, tuple(SYMBOL_TO_ID[s] for s in syms), (0, 1, 0, 0), ())
+        wave = np.full(40 * cfg.hop, 0.05, dtype=np.float32)
+        voiced = np.ones(40, dtype=np.float32)
+
+        class CountingRec:
+            blank = 0
+            revision = "rev-cache-test"
+            vocab = {"<pad>": 0, "a": 1, "t": 2}
+            calls = 0
+            def label(self, s): return self.vocab[s]
+            def log_probs(self, w, sr):
+                self.calls += 1
+                lp = np.full((20, 3), -8.0, dtype=np.float32)
+                lp[:, 0] = -0.05
+                lp[4, :] = -8.0; lp[4, 1] = -0.05
+                lp[12, :] = -8.0; lp[12, 2] = -0.05
+                lp -= np.log(np.exp(lp).sum(axis=1, keepdims=True))
+                return lp
+
+        rec = CountingRec()
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "ctc_cache"
+            d1, qc1 = align_utterance(rec, ph, wave, voiced, cfg, settings, ctc_cache_dir=cache_dir, cache_key="clip_001")
+            self.assertEqual(rec.calls, 1)
+            self.assertEqual(qc1["_ctc_spans"], [[4, 4], [12, 12]])
+            # Second call with same key & wave length MUST reuse cache (rec.calls stays 1!) and match durations
+            d2, qc2 = align_utterance(rec, ph, wave, voiced, cfg, settings, ctc_cache_dir=cache_dir, cache_key="clip_001")
+            self.assertEqual(rec.calls, 1)
+            self.assertEqual(d1, d2)
+            self.assertEqual(qc1["_ctc_spans"], qc2["_ctc_spans"])
+            # Wave-length change invalidates cache safely
+            wave2 = np.full(44 * cfg.hop, 0.05, dtype=np.float32)
+            voiced2 = np.ones(44, dtype=np.float32)
+            align_utterance(rec, ph, wave2, voiced2, cfg, settings, ctc_cache_dir=cache_dir, cache_key="clip_001")
+            self.assertEqual(rec.calls, 2)
 
 
 if __name__ == "__main__":

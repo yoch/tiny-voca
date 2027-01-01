@@ -1300,6 +1300,92 @@ class AlignmentTests(unittest.TestCase):
         self.assertEqual(res_a[:12], res_b[:12])
         self.assertEqual(len(res_a), 14)
 
+    def test_v12d_breath_bridging_bos_interior_eos_and_leading_gap(self):
+        from tiny_voca.annotate import recompute_refined_qc
+        from tiny_voca.config import Config
+
+        # 1. BOS progressive while loop: single loud onset frame before first_onset must NOT cancel
+        # a 25-frame pre-speech inhale breath extension into <bos>.
+        # span0=(28,28): emission=0.56s, first_onset ~ (0.56-0.019)*93.75 = 51, keep[0] ~ 54.
+        syms_bos = ("<bos>", "ɑ̃", "n", "<eos>")
+        spans_bos = [(28, 28), (36, 36)]
+        sil_bos = np.zeros(120, dtype=bool)
+        sil_bos[0:20] = True     # 20f leading digital silence
+        lvl_bos = np.full(120, -14.0)
+        lvl_bos[0:20] = -80.0
+        lvl_bos[20:49] = -42.0   # 29f quiet inhale (< p95 - 22 = -36 dB)
+        lvl_bos[49:51] = -25.0   # 2f speech attack right before first_onset=51!
+        d_bos = assemble(syms_bos, spans_bos, 120, sil_bos, HOP, RATE, SETTINGS, level_db=lvl_bos)
+        self.assertEqual(int(d_bos[0]), 49)  # Extended through all 29f inhale, stopped cleanly at frame 49!
+
+        # 2. Interior breath-bridged pause: two short silence dips (3f + 2f, each < min_pause=7)
+        # separated by a 25f inhale breath (-43 dB < -36 dB) -> MUST capture the pause (no more ,(0)/.(0)!).
+        syms_int = ("<bos>", "a", "t", ".", "l", "e", "<eos>")
+        spans_int = [(5, 5), (10, 10), (35, 35), (42, 42)]  # keep[1]=20, keep[2]=67 -> gap 21..66
+        sil_int = np.zeros(120, dtype=bool)
+        sil_int[26:29] = True    # Dip #1: 3f silence
+        sil_int[54:56] = True    # Dip #2: 2f silence
+        lvl_int = np.full(120, -14.0)
+        lvl_int[26:29] = -60.0
+        lvl_int[29:54] = -43.0   # 25f inhale breath (< p95 - 22 = -36 dB)
+        lvl_int[54:56] = -58.0
+        d_int = assemble(syms_int, spans_int, 120, sil_int, HOP, RATE, SETTINGS, level_db=lvl_int)
+        self.assertGreaterEqual(int(d_int[3]), 30)  # '.' captures the full 30f breath+silence pause!
+
+        # 2b. Continuous quiet voiceless fricative (25f at -42 dB with ZERO silence dips) must NOT trigger pause!
+        sil_fric = np.zeros(120, dtype=bool)
+        lvl_fric = np.full(120, -14.0)
+        lvl_fric[26:56] = -42.0
+        d_fric = assemble(syms_int, spans_int, 120, sil_fric, HOP, RATE, SETTINGS, level_db=lvl_fric)
+        self.assertEqual(int(d_fric[3]), 0)
+
+        # 3. Interior leftward extension stops strictly at the left silent edge (protects trailing fricative!).
+        syms_left = ("<bos>", "a", "f", ",", "b", "a", "<eos>")
+        spans_left = [(5, 5), (10, 10), (38, 38), (45, 45)]  # keep[1]=20, keep[2]=72
+        sil_left = np.zeros(120, dtype=bool)
+        sil_left[35:38] = True   # 3f silence AFTER 14f quiet 'f' (21..35)
+        sil_left[56:66] = True   # 10f main silence after 18f breath (38..56)
+        lvl_left = np.full(120, -14.0)
+        lvl_left[21:35] = -41.0  # quiet voiceless 'f' (non-silent!)
+        lvl_left[35:38] = -60.0  # silence dip #1
+        lvl_left[38:56] = -43.0  # 18f inhale breath
+        lvl_left[56:66] = -65.0  # silence dip #2
+        d_left = assemble(syms_left, spans_left, 120, sil_left, HOP, RATE, SETTINGS, level_db=lvl_left)
+        # ',' starts at frame 35 (exact left silent edge), keeping ALL 14f of quiet 'f' (frames 21..35)!
+        self.assertEqual(int(d_left[0] + d_left[1] + d_left[2]), 35)
+        self.assertGreaterEqual(int(d_left[3]), 31)
+
+        # 4. EOS breath bridging with isolated 1-frame silence inside exhale -> bridges back to Dip #1,
+        # stops strictly at Dip #1's left silent edge so final phone burst/decay is preserved!
+        syms_eos = ("<bos>", "a", "k", ".", "<eos>")
+        spans_eos = [(5, 5), (12, 12)]  # keep[1] = 24
+        sil_eos = np.zeros(100, dtype=bool)
+        sil_eos[35:55] = True    # 20f silence after 'k' burst (24..35)
+        sil_eos[65] = True       # 1f isolated silent frame inside exhale (must NOT break bridging!)
+        sil_eos[92:100] = True   # 8f final silence
+        lvl_eos = np.full(100, -14.0)
+        lvl_eos[25:35] = -39.0   # quiet 'k' burst (< -36 dB, non-silent!)
+        lvl_eos[35:55] = -65.0   # 20f silence
+        lvl_eos[55:92] = -44.0   # exhale breath
+        lvl_eos[65] = -52.0
+        lvl_eos[92:100] = -80.0
+        d_eos = assemble(syms_eos, spans_eos, 100, sil_eos, HOP, RATE, SETTINGS, level_db=lvl_eos)
+        self.assertEqual(int(d_eos[-1]), 65)  # Frames 35..100 -> <eos>; frames 24..35 stay with 'k'!
+
+        # 5. recompute_refined_qc recomputes leading_onset_gap_frames cleanly when _first_phone_onset is present
+        cfg = Config()
+        wave_r = np.full(60 * cfg.hop, 0.05, dtype=np.float32)
+        voiced_r = np.ones(60, dtype=np.float32)
+        qc_raw = {
+            "token_probability_mean": 0.99, "weak_phone_fraction": 0.0,
+            "max_pause_onset_gap_frames": 0, "leading_onset_gap_frames": 10,
+            "divergences_checked": True, "_phone_onsets": [0], "_first_phone_onset": 25,
+            "_ctc_cons_hit_frames": [],
+        }
+        qc_eff = recompute_refined_qc(("<bos>", "a", "<eos>"), [19, 41, 0], qc_raw, wave_r, voiced_r, cfg, SETTINGS)
+        self.assertEqual(qc_eff["leading_onset_gap_frames"], 6)
+        self.assertNotIn("_first_phone_onset", qc_eff)
+
     def test_v11_infer_never_imports_align_or_lattice(self):
         import subprocess, sys
         code = (
