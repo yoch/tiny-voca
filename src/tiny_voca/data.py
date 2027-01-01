@@ -56,7 +56,8 @@ def continuous_pitch(pitch, voiced, default=0.0, window=5, tolerance=0.45):
 
 
 class AnnotatedDataset:
-    def __init__(self, manifest, config, acoustic_root=None, cache=True, voiced_vowels=False, compact=False):
+    def __init__(self, manifest, config, acoustic_root=None, cache=True, voiced_vowels=False, compact=False,
+                 allow_historical_frontend_rules=False):
         self.manifest = Path(manifest)
         metadata_path = self.manifest.parent / "annotations.json"
         if not metadata_path.exists():
@@ -77,12 +78,17 @@ class AnnotatedDataset:
         identity = metadata.get("identity") if isinstance(metadata.get("identity"), dict) else {}
         meta_rules = metadata.get("frontend_rules", identity.get("frontend_rules"))
         meta_ann_ver = metadata.get("annotation_version", identity.get("annotation_version"))
-        if meta_rules != rules or (meta_ann_ver is not None and meta_ann_ver != ANNOTATION_VERSION):
+        if meta_ann_ver is not None and meta_ann_ver != ANNOTATION_VERSION:
             raise ValueError("annotations were produced with outdated phonetic rules or annotation version; re-run annotation")
+        if meta_rules != rules:
+            if not (allow_historical_frontend_rules and meta_rules):
+                raise ValueError("annotations were produced with outdated phonetic rules or annotation version; re-run annotation")
+        expected_row_rules = meta_rules if allow_historical_frontend_rules else rules
+        self.frontend_rules = expected_row_rules
         for row in self.rows:
             if "durations" not in row or row.get("frontend") != frontend:
                 raise ValueError("tokens were produced by a different front end; re-run annotation")
-            if row.get("frontend_rules") != rules:
+            if row.get("frontend_rules") != expected_row_rules:
                 raise ValueError("tokens were produced with different phonetic rules; re-run annotation")
             if row.get("acoustic") != config.acoustic_fingerprint:
                 raise ValueError("acoustic feature settings differ from this configuration")

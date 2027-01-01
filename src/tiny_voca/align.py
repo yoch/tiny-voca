@@ -733,8 +733,15 @@ class PhoneRecognizer:
 def max_pause_onset_gap(symbols, durations, phone_onsets):
     """Maximum positive gap (frames) from an interior non-zero pause end to the next phone onset."""
     phones_idx = [i for i, s in enumerate(symbols) if s in PHONE_SET or s == UNK]
+    if not isinstance(phone_onsets, (list, tuple, np.ndarray)) or isinstance(phone_onsets, (str, bytes)):
+        raise ValueError(f"invalid phone_onsets type: {type(phone_onsets).__name__}")
     if len(phones_idx) != len(phone_onsets):
-        return 0
+        raise ValueError(f"phone_onsets length mismatch: expected {len(phones_idx)}, got {len(phone_onsets)}")
+    onsets = []
+    for val in phone_onsets:
+        if isinstance(val, (bool, np.bool_)) or not isinstance(val, (int, np.integer)) or int(val) < 0:
+            raise ValueError(f"invalid phone onset value: {val!r}")
+        onsets.append(int(val))
     dur_arr = np.asarray(durations, dtype=np.int64)
     dur_ends = np.cumsum(dur_arr)
     max_gap = 0
@@ -743,7 +750,7 @@ def max_pause_onset_gap(symbols, durations, phone_onsets):
         if right_i == left_i + 1:
             continue
         if int(dur_arr[left_i + 1:right_i].sum()) > 0:
-            gap = int(phone_onsets[k + 1]) - int(dur_ends[right_i - 1])
+            gap = onsets[k + 1] - int(dur_ends[right_i - 1])
             if gap > max_gap:
                 max_gap = gap
     return int(max_gap)

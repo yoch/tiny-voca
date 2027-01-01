@@ -1246,13 +1246,33 @@ class AlignmentTests(unittest.TestCase):
             "_phone_onsets": [0, 57],  # raw gap = 57 - 55 = 2; refined gap = 57 - 51 = 6!
             "_ctc_cons_hit_frames": [19, 20],  # inside pause [20..51] -> speech_in_pause!
         }
-        qc_eff = recompute_refined_qc(syms_r, d_ref, qc_raw, wave_r, voiced_r, cfg, settings)
+        qc_eff = recompute_refined_qc(syms_r, d_ref, qc_raw, wave_r, voiced_r, cfg, settings, limits=limits)
         self.assertEqual(qc_eff["leading_frames"], 4)
         self.assertEqual(qc_eff["max_pause_onset_gap_frames"], 6)
         self.assertEqual(qc_raw["max_pause_onset_gap_frames"], 2)  # raw QC untouched!
         self.assertIn("speech_in_pause", qc_eff.get("divergence_reject_reasons", []))
         self.assertNotIn("_phone_onsets", qc_eff)
         self.assertNotIn("_ctc_cons_hit_frames", qc_eff)
+
+        # 6b. Strict refinement metadata guards: missing arrays or truncated onsets MUST raise ValueError
+        # (never keep stale raw gap=2, never lose speech_in_pause silently, never return 0 on truncated onsets!)
+        qc_no_both = {k: v for k, v in qc_raw.items() if k not in ("_phone_onsets", "_ctc_cons_hit_frames")}
+        with self.assertRaises(ValueError):
+            recompute_refined_qc(syms_r, d_ref, qc_no_both, wave_r, voiced_r, cfg, settings, limits=limits)
+        qc_no_onsets = {k: v for k, v in qc_raw.items() if k != "_phone_onsets"}
+        with self.assertRaises(ValueError):
+            recompute_refined_qc(syms_r, d_ref, qc_no_onsets, wave_r, voiced_r, cfg, settings, limits=limits)
+        qc_no_hits = {k: v for k, v in qc_raw.items() if k != "_ctc_cons_hit_frames"}
+        with self.assertRaises(ValueError):
+            recompute_refined_qc(syms_r, d_ref, qc_no_hits, wave_r, voiced_r, cfg, settings, limits=limits)
+        qc_trunc_onsets = {**qc_raw, "_phone_onsets": [0]}
+        with self.assertRaises(ValueError):
+            recompute_refined_qc(syms_r, d_ref, qc_trunc_onsets, wave_r, voiced_r, cfg, settings, limits=limits)
+        # Empty _ctc_cons_hit_frames=[] is valid and cleanly clears speech_in_pause!
+        qc_empty_hits = {**qc_raw, "_ctc_cons_hit_frames": []}
+        qc_eff_empty = recompute_refined_qc(syms_r, d_ref, qc_empty_hits, wave_r, voiced_r, cfg, settings, limits=limits)
+        self.assertEqual(qc_eff_empty["max_pause_onset_gap_frames"], 6)
+        self.assertNotIn("speech_in_pause", qc_eff_empty.get("divergence_reject_reasons", []))
 
         # 7. refine() eval_only=True strictly isolates validation/test from training train boundaries!
         def make_items(eval_mel_scale):

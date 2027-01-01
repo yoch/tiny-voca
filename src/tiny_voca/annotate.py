@@ -152,8 +152,26 @@ def _strip_internal_qc(qc):
     return {k: v for k, v in qc.items() if not k.startswith("_")}
 
 
-def recompute_refined_qc(symbols, durations, qc_raw, wave, voiced, config, settings):
-    """Recompute all duration-dependent QC metrics on refined durations while keeping raw QC distinct."""
+def _validate_int_list(value, name, expected_len=None):
+    if not isinstance(value, (list, tuple)) or isinstance(value, (str, bytes)):
+        raise ValueError(f"invalid required refinement metadata {name!r}: expected list of non-negative ints")
+    if expected_len is not None and len(value) != expected_len:
+        raise ValueError(f"invalid {name!r} length: expected {expected_len}, got {len(value)}")
+    out = []
+    for item in value:
+        if isinstance(item, (bool, np.bool_)) or not isinstance(item, (int, np.integer)) or int(item) < 0:
+            raise ValueError(f"invalid entry in {name!r}: {item!r}")
+        out.append(int(item))
+    return out
+
+
+def recompute_refined_qc(symbols, durations, qc_raw, wave, voiced, config, settings, limits=None):
+    """Recompute all duration-dependent QC metrics on refined durations while keeping raw QC distinct.
+
+    When pause-gap or divergence checks are active, strictly requires valid ``_phone_onsets``
+    (matching the phone count) and ``_ctc_cons_hit_frames`` (empty list allowed). Never silently
+    recycles raw values or substitutes 0.
+    """
     qc_eff = _strip_internal_qc(qc_raw)
     dur_arr = np.asarray(durations, dtype=np.int64)
     ends = np.cumsum(dur_arr)
@@ -195,10 +213,24 @@ def recompute_refined_qc(symbols, durations, qc_raw, wave, voiced, config, setti
         1 for sym, st, en in zip(symbols, starts, ends)
         if (sym in PHONE_SET or sym == UNK) and (en - st) >= 42 and int(sil[st:en].sum()) >= 12
     )
-    if "_phone_onsets" in qc_raw:
-        qc_eff["max_pause_onset_gap_frames"] = max_pause_onset_gap(symbols, dur_arr, qc_raw["_phone_onsets"])
-    if "_ctc_cons_hit_frames" in qc_raw:
-        sip = speech_in_pause_from_hits(symbols, dur_arr, qc_raw["_ctc_cons_hit_frames"], config.hop, config.sample_rate)
+
+    need_gap = (limits is None) or (limits.get("max_pause_onset_gap_frames") is not None)
+    if need_gap or "_phone_onsets" in qc_raw:
+        if "_phone_onsets" not in qc_raw:
+            raise ValueError("missing required refinement metadata '_phone_onsets' while pause-onset gap QC is active")
+        onsets = _validate_int_list(qc_raw["_phone_onsets"], "_phone_onsets", expected_len=len(ph_durs))
+        qc_eff["max_pause_onset_gap_frames"] = max_pause_onset_gap(symbols, dur_arr, onsets)
+    else:
+        qc_eff.pop("max_pause_onset_gap_frames", None)
+
+    need_div = (
+        bool(limits.get("require_divergences_checked")) if limits is not None else bool(settings.detect_divergences)
+    )
+    if need_div or "_ctc_cons_hit_frames" in qc_raw:
+        if "_ctc_cons_hit_frames" not in qc_raw:
+            raise ValueError("missing required refinement metadata '_ctc_cons_hit_frames' while divergence QC is active")
+        hits = _validate_int_list(qc_raw["_ctc_cons_hit_frames"], "_ctc_cons_hit_frames")
+        sip = speech_in_pause_from_hits(symbols, dur_arr, hits, config.hop, config.sample_rate)
         div_reasons = [r for r in (qc_eff.get("divergence_reject_reasons") or ()) if r != "speech_in_pause"]
         if sip:
             qc_eff["speech_in_pause"] = sip[:10]
@@ -212,12 +244,14 @@ def recompute_refined_qc(symbols, durations, qc_raw, wave, voiced, config, setti
     return qc_eff
 
 
-def load_validated_raw_journal(journal_path, split_rows, excluded_texts, limits, require_provenance=False):
+def load_validated_raw_journal(journal_path, split_rows, excluded_texts, limits,
+                               require_provenance=False, require_refinement_meta=False):
     """Load and strictly validate a raw alignment journal before reusing any line.
 
     Rejects duplicate IDs, foreign IDs, prefilled ok=True lines whose text_hash is
-    excluded, missing required QC metrics for active limits, and (when ``require_provenance``
-    is set) records without explicit ``reused_from`` origin metadata.
+    excluded, missing required QC metrics for active limits, missing refinement metadata
+    when ``require_refinement_meta`` is set, and (when ``require_provenance`` is set)
+    records without explicit ``reused_from`` origin metadata.
     """
     if not journal_path.exists():
         return {}
@@ -243,8 +277,19 @@ def load_validated_raw_journal(journal_path, split_rows, excluded_texts, limits,
                 raise ValueError(f"raw journal record {rid!r} has ok=True without valid qc dict")
             if limits.get("max_pause_onset_gap_frames") is not None:
                 _require_nonneg_finite(qc, "max_pause_onset_gap_frames")
-            if limits.get("require_divergences_checked") and not qc.get("divergences_checked"):
-                raise ValueError(f"raw journal record {rid!r} missing divergences_checked=True while active")
+                if require_refinement_meta:
+                    if "_phone_onsets" not in qc:
+                        raise ValueError(f"raw journal record {rid!r} missing '_phone_onsets' for refinement")
+                    exp_n = (sum(1 for s in record["symbols"] if s in PHONE_SET or s == UNK)
+                             if "symbols" in record else None)
+                    _validate_int_list(qc["_phone_onsets"], "_phone_onsets", expected_len=exp_n)
+            if limits.get("require_divergences_checked"):
+                if not qc.get("divergences_checked"):
+                    raise ValueError(f"raw journal record {rid!r} missing divergences_checked=True while active")
+                if require_refinement_meta:
+                    if "_ctc_cons_hit_frames" not in qc:
+                        raise ValueError(f"raw journal record {rid!r} missing '_ctc_cons_hit_frames' for refinement")
+                    _validate_int_list(qc["_ctc_cons_hit_frames"], "_ctc_cons_hit_frames")
         done[rid] = record
     return done
 
@@ -566,7 +611,9 @@ def main():
     for split in args.splits:
         journal = args.output / "raw" / (split + ".jsonl")
         done = load_validated_raw_journal(
-            journal, rows[split], excluded_texts, limits, require_provenance=is_migrated_seed,
+            journal, rows[split], excluded_texts, limits,
+            require_provenance=is_migrated_seed,
+            require_refinement_meta=(args.stage != "ctc"),
         )
         pending = [row for row in rows[split] if row["id"] not in done]
         log(f"aligning {split}: {len(pending)} pending, {len(done)} done")
@@ -751,6 +798,7 @@ def main():
                 qc_eff = recompute_refined_qc(
                     result.symbols, durations, record["qc"],
                     item["wave"].numpy(), item["prosody"][:, 1].numpy(), config, settings,
+                    limits=limits,
                 )
             else:
                 qc_eff = dict(qc_raw_clean)

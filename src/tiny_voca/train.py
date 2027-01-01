@@ -446,6 +446,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--train", type=Path, required=True, help="Annotation manifest (train.jsonl)")
     parser.add_argument("--validation", type=Path, required=True)
+    parser.add_argument("--acoustic-root", type=Path, default=None,
+                        help="Override acoustic_root from annotations.json when training on relocated feature files")
+    parser.add_argument("--allow-historical-frontend-rules", action="store_true",
+                        help="Allow training on a frozen historical manifest with matching vocab/acoustic fingerprint but an older frontend_rules hash")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--config", type=Path)
     parser.add_argument("--device", default="cuda")
@@ -576,11 +580,14 @@ def main():
     torch.manual_seed(args.seed)
     torch.backends.cuda.matmul.allow_tf32 = True
     torch.backends.cudnn.allow_tf32 = True
-    train = AnnotatedDataset(args.train, c, voiced_vowels=not args.recorded_voicing, compact=args.compact_cache)
-    validation = AnnotatedDataset(args.validation, c, voiced_vowels=not args.recorded_voicing, compact=args.compact_cache)
+    train = AnnotatedDataset(args.train, c, acoustic_root=args.acoustic_root, voiced_vowels=not args.recorded_voicing,
+                             compact=args.compact_cache, allow_historical_frontend_rules=args.allow_historical_frontend_rules)
+    validation = AnnotatedDataset(args.validation, c, acoustic_root=args.acoustic_root, voiced_vowels=not args.recorded_voicing,
+                                  compact=args.compact_cache, allow_historical_frontend_rules=args.allow_historical_frontend_rules)
     check_leakage(train, validation)
     if train.annotation != validation.annotation:
         raise ValueError("train and validation manifests come from different annotation runs")
+    effective_frontend_rules = train.frontend_rules
     if args.output.exists() and any(args.output.iterdir()) and not args.resume:
         raise FileExistsError("output directory is not empty; use --resume or a new directory")
     barrier()   # every rank has checked the output directory before rank 0 writes into it
@@ -677,7 +684,7 @@ def main():
         if state.get("format_version") != CHECKPOINT_FORMAT:
             raise ValueError(f"checkpoint predates phoneme tokens and supervised durations (format < 4); it cannot be {what}")
         if same_data and (state["frontend"] != frontend_fingerprint()
-                          or state.get("frontend_rules") != frontend_rules_fingerprint()
+                          or state.get("frontend_rules") != effective_frontend_rules
                           or state["annotation"] != train.annotation):
             raise ValueError("checkpoint was trained with a different front end, phonetic rules or annotation run "
                              "(branch with --init-from and --new-data to fine-tune on new annotations)")
@@ -772,7 +779,7 @@ def main():
         args.output.mkdir(parents=True, exist_ok=True)
         (args.output / "config.json").write_text(json.dumps(c.to_dict(), indent=2) + "\n")
         (args.output / "recipe.json").write_text(json.dumps({**recipe, "annotation": train.annotation, "frontend": frontend_fingerprint(),
-                                                             "frontend_rules": frontend_rules_fingerprint(),
+                                                             "frontend_rules": effective_frontend_rules,
                                                              "train_utterances": pool_size, "datasets": fingerprints}, indent=2) + "\n")
         print(json.dumps({"inference_parameters": count, "training_only_parameters": sum(p.numel() for p in system.mel_head.parameters())
                           + sum(p.numel() for p in critics.parameters()), "train_utterances": pool_size, "start_step": step,
@@ -796,7 +803,7 @@ def main():
             ranks = [None] * world
             torch.distributed.all_gather_object(ranks, mine)
         state = {"format_version": CHECKPOINT_FORMAT, "config": c.to_dict(), "frontend": frontend_fingerprint(),
-                 "frontend_rules": frontend_rules_fingerprint(), "annotation": train.annotation,
+                 "frontend_rules": effective_frontend_rules, "annotation": train.annotation,
                  "step": step, "datasets": fingerprints, "recipe": recipe, "system": system.state_dict(), "critics": critics.state_dict(),
                  "optimizer": optimizer.state_dict(), "critic_optimizer": critic_optimizer.state_dict(), **mine}
         if gan_cache:
@@ -849,7 +856,8 @@ def main():
                 state = snapshot()
                 if lead:
                     atomic_save(state, args.output / "last.pt")
-                    export_model(system.model, args.output / "inference.pt", step, train.annotation)
+                    export_model(system.model, args.output / "inference.pt", step, train.annotation,
+                                 frontend_rules=effective_frontend_rules)
                     if retain:
                         atomic_save(state, args.output / f"step-{step:08d}.pt")
                 del state

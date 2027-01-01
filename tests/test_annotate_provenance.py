@@ -118,6 +118,20 @@ class AnnotateProvenanceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_validated_raw_journal(j, rows, excl, lim)
 
+            # 7. require_refinement_meta=True rejects missing/truncated _phone_onsets or missing _ctc_cons_hit_frames
+            j.write_text(json.dumps({"id": "id1", "ok": True, "symbols": ["<bos>", "a", "<eos>"], "durations": [0, 40, 0],
+                                     "qc": _ok_qc()}) + "\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_validated_raw_journal(j, rows, excl, lim, require_refinement_meta=True)
+            j.write_text(json.dumps({"id": "id1", "ok": True, "symbols": ["<bos>", "a", "i", "<eos>"], "durations": [0, 20, 20, 0],
+                                     "qc": _ok_qc(_phone_onsets=[0], _ctc_cons_hit_frames=[])}) + "\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_validated_raw_journal(j, rows, excl, lim, require_refinement_meta=True)
+            j.write_text(json.dumps({"id": "id1", "ok": True, "symbols": ["<bos>", "a", "i", "<eos>"], "durations": [0, 20, 20, 0],
+                                     "qc": _ok_qc(_phone_onsets=[0, 20], _ctc_cons_hit_frames=[])}) + "\n", encoding="utf-8")
+            ok_ref = load_validated_raw_journal(j, rows, excl, lim, require_refinement_meta=True)
+            self.assertEqual(set(ok_ref), {"id1"})
+
     def test_migrate_raw_journal_tracks_provenance_and_refuses_incomplete_or_untracked_source(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -235,6 +249,45 @@ class AnnotateProvenanceTests(unittest.TestCase):
                 with self.assertRaises(ValueError) as ctx2:
                     ann_mod.main()
                 self.assertIn("stale", str(ctx2.exception))
+
+    def test_annotated_dataset_historical_frontend_rules_opt_in_only(self):
+        from tiny_voca.config import Config
+        from tiny_voca.data import AnnotatedDataset
+        from tiny_voca.text import frontend_fingerprint
+
+        cfg = Config()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            feat = root / "feat"
+            ann = root / "ann"
+            feat.mkdir(); ann.mkdir()
+            old_rules = "452c75ac789c85926a2fa25d2993613486d5be34f991e0d29459b4ebd32a46d6"
+            toks = [SYMBOL_TO_ID["<bos>"], SYMBOL_TO_ID["a"], SYMBOL_TO_ID["<eos>"]]
+            meta = {
+                "identity": {"annotation_version": 4, "frontend_rules": old_rules},
+                "fingerprint": "ann_fp_1", "complete": True, "acoustic_root": "/nonexistent/relocated",
+            }
+            (ann / "annotations.json").write_text(json.dumps(meta), encoding="utf-8")
+            row = {
+                "id": "id1", "split": "train", "speaker": cfg.speakers[0], "text": "a",
+                "text_hash": hashlib.sha256(b"a").hexdigest(), "path": "id1.pt", "frames": 20,
+                "tokens": toks, "stress": [0, 1, 0], "durations": [0, 20, 0],
+                "acoustic": cfg.acoustic_fingerprint, "frontend": frontend_fingerprint(),
+                "frontend_rules": old_rules, "annotation": "ann_fp_1",
+            }
+            (ann / "train.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+            # Default MUST reject mismatched frontend_rules
+            with self.assertRaises(ValueError):
+                AnnotatedDataset(ann / "train.jsonl", cfg, acoustic_root=feat)
+            # Explicit opt-in MUST succeed and expose the manifest's historical frontend_rules
+            ds = AnnotatedDataset(ann / "train.jsonl", cfg, acoustic_root=feat, allow_historical_frontend_rules=True)
+            self.assertEqual(ds.frontend_rules, old_rules)
+            self.assertEqual(ds.root, feat)
+            # Mixed row frontend_rules inside manifest MUST still fail even with opt-in!
+            row_bad = {**row, "id": "id2", "frontend_rules": "different_rules"}
+            (ann / "train.jsonl").write_text(json.dumps(row) + "\n" + json.dumps(row_bad) + "\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                AnnotatedDataset(ann / "train.jsonl", cfg, acoustic_root=feat, allow_historical_frontend_rules=True)
 
 
 if __name__ == "__main__":
